@@ -20093,17 +20093,17 @@ __END__
 
 tool "$FRONT_BIN_DIR/webpush.py" <<'__END__'
 #!/usr/bin/env python3
-"""Notifications du site (Web Push), sans rien installer d'autre que Python.
+"""Web Push notifications for the site, with nothing installed but Python.
 
-Le site, ajouté à l'écran d'accueil du téléphone, s'abonne auprès du service de notifications de son
-navigateur (celui d'Apple pour un iPhone). Ce module chiffre le texte pour cet abonnement et le remet
-à ce service : lui ne voit qu'un bloc chiffré, seul le téléphone peut le lire.
+The site, added to the phone's home screen, subscribes to its browser's notification service
+(Apple's for an iPhone). This module encrypts the text for that subscription and delivers it to
+that service: the service only sees an encrypted block, only the phone can read it.
 
-  - chiffrement du message : RFC 8291 (ECDH P-256, HKDF-SHA-256, AES-128-GCM, encodage aes128gcm) ;
-  - identification de l'expéditeur : RFC 8292 (VAPID, un jeton signé ES256).
+  - message encryption: RFC 8291 (ECDH P-256, HKDF-SHA-256, AES-128-GCM, aes128gcm encoding);
+  - sender identification: RFC 8292 (VAPID, a signed ES256 token).
 
-La bibliothèque standard de Python n'a ni courbe elliptique ni AES : ils sont écrits ici, au plus
-simple, et vérifiés contre l'exemple de la RFC 8291. Ils ne servent qu'à ces messages.
+Python's standard library has neither an elliptic curve nor AES: they are written here, as simply
+as possible, and checked against the RFC 8291 example. They only serve these messages.
 """
 import base64
 import hashlib
@@ -20118,9 +20118,9 @@ import urllib.parse
 import urllib.request
 
 import i18n  # noqa: E402,F401
-from i18n import _, N_  # noqa: E402,F401  (le code s'écrit en anglais : voir docs/i18n.md)
+from i18n import _, N_  # noqa: E402,F401  (code is written in English: see docs/i18n.md)
 
-# Services de notifications des navigateurs : rien n'est envoyé ailleurs, quoi que dise un abonnement.
+# Browser notification services: nothing is sent anywhere else, whatever a subscription says.
 SERVICES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com", "notify.windows.com")
 
 
@@ -20134,7 +20134,7 @@ def unb64(text):
 
 
 # ---------------------------------------------------------------------------
-# Courbe P-256
+# P-256 curve
 # ---------------------------------------------------------------------------
 P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 A = P - 3
@@ -20175,7 +20175,7 @@ def _encode(point):
 
 
 def _decode(raw):
-    """Un point reçu d'un abonnement : refusé s'il n'est pas sur la courbe."""
+    """A point received from a subscription: rejected if it is not on the curve."""
     if len(raw) != 65 or raw[0] != 4:
         raise ValueError(_("unreadable public key"))
     x, y = int.from_bytes(raw[1:33], "big"), int.from_bytes(raw[33:], "big")
@@ -20185,13 +20185,13 @@ def _decode(raw):
 
 
 def new_key():
-    """(clé privée, clé publique encodée) tirées au hasard."""
+    """(private key, encoded public key) drawn at random."""
     d = secrets.randbelow(N - 1) + 1
     return d, _encode(_mul(d, G))
 
 
 def _sign(d, message):
-    """Signature ECDSA P-256 / SHA-256, au format r||s des jetons JWT."""
+    """ECDSA P-256 / SHA-256 signature, in the r||s format of JWT tokens."""
     z = int.from_bytes(hashlib.sha256(message).digest(), "big")
     while True:
         k = secrets.randbelow(N - 1) + 1
@@ -20202,7 +20202,7 @@ def _sign(d, message):
 
 
 # ---------------------------------------------------------------------------
-# AES-128 et son mode GCM
+# AES-128 and its GCM mode
 # ---------------------------------------------------------------------------
 def _sbox():
     box, p, q = [0] * 256, 1, 1
@@ -20245,7 +20245,7 @@ def _aes(keys, block):
     s = [b ^ k for b, k in zip(block, keys[0])]
     for rnd in range(1, 11):
         s = [SBOX[b] for b in s]
-        s = [s[(i + 4 * (i % 4)) % 16] for i in range(16)]  # décalage des lignes
+        s = [s[(i + 4 * (i % 4)) % 16] for i in range(16)]  # row shift
         if rnd < 10:
             out = []
             for c in range(0, 16, 4):
@@ -20267,7 +20267,7 @@ def _gmul(x, y):
 
 
 def aes_gcm(key, nonce, plaintext):
-    """AES-128-GCM sans données associées : renvoie le texte chiffré suivi de son sceau de 16 octets."""
+    """AES-128-GCM without associated data: returns the ciphertext followed by its 16-byte seal."""
     keys = _round_keys(key)
     h = int.from_bytes(_aes(keys, bytes(16)), "big")
     j0 = nonce + b"\x00\x00\x00\x01"
@@ -20284,14 +20284,14 @@ def aes_gcm(key, nonce, plaintext):
 
 
 # ---------------------------------------------------------------------------
-# Message chiffré pour un abonnement (RFC 8291) et jeton de l'expéditeur (RFC 8292)
+# Message encrypted for a subscription (RFC 8291) and sender token (RFC 8292)
 # ---------------------------------------------------------------------------
 def _hmac(key, data):
     return hmac.new(key, data, hashlib.sha256).digest()
 
 
 def encrypt(payload, client_public, auth, salt=None, sender=None):
-    """Le corps aes128gcm à remettre au service de notifications. salt et sender ne servent qu'aux essais."""
+    """The aes128gcm body to deliver to the notification service. salt and sender are only used by tests."""
     salt = salt or os.urandom(16)
     d, public = sender or new_key()
     shared = _mul(d, _decode(client_public))[0].to_bytes(32, "big")
@@ -20311,7 +20311,7 @@ def vapid_token(private, audience, subject, now=None):
 
 
 def valid_subscription(sub):
-    """Un abonnement tel que le navigateur le donne, vers un service de notifications connu."""
+    """A subscription as the browser gives it, pointing to a known notification service."""
     try:
         url = urllib.parse.urlsplit(sub["endpoint"])
         host = (url.hostname or "").lower()
@@ -20323,8 +20323,8 @@ def valid_subscription(sub):
 
 
 def send(sub, message, private, public, subject, ttl=12 * 3600):
-    """Remet un message (dictionnaire) à un abonnement. Renvoie (code HTTP, détail) ; 0 si rien n'est parti.
-    201 : remis. 404 ou 410 : l'abonnement n'existe plus, il faut l'oublier."""
+    """Delivers a message (dictionary) to a subscription. Returns (HTTP code, detail); 0 if nothing went out.
+    201: delivered. 404 or 410: the subscription no longer exists, it must be forgotten."""
     if not valid_subscription(sub):
         return 0, _("unreadable subscription")
     url = urllib.parse.urlsplit(sub["endpoint"])
@@ -20344,7 +20344,7 @@ def send(sub, message, private, public, subject, ttl=12 * 3600):
 
 
 def keys(path):
-    """La paire de clés de ce front, créée au premier besoin : (clé privée, clé publique encodée)."""
+    """This front's key pair, created on first need: (private key, encoded public key)."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
