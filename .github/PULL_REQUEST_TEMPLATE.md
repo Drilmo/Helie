@@ -9,3 +9,4 @@
 - [ ] `python3 -m unittest discover -s tests` passes, with tests for what I changed
 - [ ] `for f in install-coordinator.sh front.sh i18n.sh; do bash -n "$f"; done` passes
 - [ ] For a change in the front: screenshots attached, made with invented data (no personal paths or e-mail addresses)
+- [ ] I agree to the license terms for contributions in [CONTRIBUTING.md](https://github.com/Drilmo/Helie/blob/main/CONTRIBUTING.md#license)

@@ -8,7 +8,7 @@
 
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
@@ -254,7 +254,11 @@ organized and what to check before a pull request. Issues labelled
 
 ## License
 
-[MIT](LICENSE).
+Copyright (C) 2026 Drilmo.
+
+Helie is free software, released under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). You
+can use it, study it, modify it and share it. If you distribute a modified version, or let people use one over a
+network, you must publish its source code under the same license.
 
 Helie is an independent project. It is not affiliated with, endorsed by or sponsored by Anthropic, nor by the
 authors of claude-swap. Claude and Claude Code are trademarks of Anthropic.

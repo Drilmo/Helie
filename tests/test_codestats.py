@@ -74,7 +74,7 @@ def fill(repo):
     put(os.path.join(repo, "logo.js"), b"\x00\x01binaire")  # binaire, malgré l'extension
     put(os.path.join(repo, ".gitignore"), "*.pyc\n")  # fichier caché : ne compte pas
     put(os.path.join(repo, "deploy"), "#!/usr/bin/env bash\necho ok\n")  # Shell par sa ligne #!
-    put(os.path.join(repo, "LICENSE"), "MIT\n")  # sans extension ni #! : ne compte pas
+    put(os.path.join(repo, "LICENSE"), "License\n")  # sans extension ni #! : ne compte pas
     commit(repo, "Alice", T0)
     put(os.path.join(repo, "web", "main.ts"), "const a = 1\nconst b = 2\n\nexport { a, b }\n")  # 3 lignes TypeScript
     put(os.path.join(repo, "tests", "test_app.py"), "from app import f\n\n\ndef test_f():\n    assert f() == 1\n")  # 3, de tests

@@ -8,7 +8,7 @@
 
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![version](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
-[![licence : MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![licence : AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
@@ -257,7 +257,11 @@ départ. Le français est bienvenu dans les issues.
 
 ## Licence
 
-[MIT](LICENSE).
+Copyright (C) 2026 Drilmo.
+
+Helie est un logiciel libre, publié sous la [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). Tu
+peux l'utiliser, l'étudier, le modifier et le partager. Si tu distribues une version modifiée, ou si tu la fais
+utiliser à d'autres par le réseau, tu dois en publier le code source sous la même licence.
 
 Helie est un projet indépendant, sans lien avec Anthropic ni avec les auteurs de claude-swap, qui ne l'approuvent ni
 ne le soutiennent. Claude et Claude Code sont des marques d'Anthropic.

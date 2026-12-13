@@ -121,4 +121,14 @@ Those commands change your real accounts and sessions. Replace them with fakes.
 
 ## License
 
-By contributing, you agree that your contribution is released under the [MIT license](LICENSE).
+Helie is released under the [GNU Affero General Public License, version 3](LICENSE).
+
+By contributing, you agree to two things:
+
+- your contribution is distributed to everyone under the AGPL-3.0, as part of Helie;
+- you grant Drilmo, the maintainer, a perpetual, worldwide, non-exclusive, royalty-free and irrevocable license to
+  use, modify, distribute and sublicense your contribution, including under other license terms.
+
+The second point lets the maintainer keep the project consistent, for example by offering it under other terms
+when needed, without having to find every past contributor. You keep the copyright of your contribution, and you
+confirm that you have the right to contribute it.
