@@ -22,8 +22,8 @@ jobs:
         # "system": the Python that ships with macOS (3.9), the one Helie runs on for most people.
         python: ["system", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         if: matrix.python != 'system'
         with:
           python-version: ${{ matrix.python }}
