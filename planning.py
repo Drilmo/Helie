@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Tâches planifiées d'un projet : des consignes envoyées au coordinateur à heure fixe.
+"""Scheduled tasks of a project: instructions sent to the coordinator at a fixed time.
 
-Elles vivent dans <COORD_DIR>/schedules.json. Le front de suivi les déclenche à l'heure dite, sans
-consommer de tokens tant qu'il attend ; seule la consigne, une fois envoyée, en consomme.
-Ce programme sert aussi de commande, pour toi et pour le coordinateur (coord/schedule.sh) :
+They live in <COORD_DIR>/schedules.json. The tracking front triggers them at the set time, without
+consuming tokens while it waits; only the instruction, once sent, consumes some.
+This program also serves as a command, for you and for the coordinator (coord/schedule.sh):
 
   planning.py --dir <COORD_DIR> list
-  planning.py --dir <COORD_DIR> add jour 08:00 "Fais-moi le point du matin"
-  planning.py --dir <COORD_DIR> add semaine lundi 09:00 "Rapport de la semaine"
-  planning.py --dir <COORD_DIR> add heures 6 "Vérifie les PR en attente"
-  planning.py --dir <COORD_DIR> add fois 1764800000+120 "Limite réinitialisée : relance les enfants"
-      (une seule fois, puis la tâche s'efface ; l'instant est une heure Unix, avec ou sans « +secondes »,
-       ou une date : 2026-12-03T14:30)
+  planning.py --dir <COORD_DIR> add day 08:00 "Give me the morning update"
+  planning.py --dir <COORD_DIR> add week monday 09:00 "Weekly report"
+  planning.py --dir <COORD_DIR> add hours 6 "Check the pending PRs"
+  planning.py --dir <COORD_DIR> add once 1764800000+120 "Limit reset: resume the children"
+      (only once, then the task deletes itself; the time is a Unix time, with or without "+seconds",
+       or a date: 2026-12-03T14:30)
   planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>
 
-Les mots de commande s'écrivent aussi en anglais : day, week, hours, once, et monday…sunday.
+The command words can also be written in French.
 """
 import datetime
 import fcntl
@@ -28,14 +28,14 @@ import time
 import i18n
 from i18n import _, N_
 
-DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]  # i18n-ok : mots de commande lus
+DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]  # i18n-ok : command words that are accepted
 DAYS_EN = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 EVERY = {"jour": "day", "day": "day", "semaine": "week", "week": "week", "heures": "hours", "hours": "hours",
-         "fois": "once", "once": "once"}  # i18n-ok : mots de commande français et anglais
+         "fois": "once", "once": "once"}  # i18n-ok : French and English command words
 USAGE = N_("Scheduled tasks of a project: instructions sent to the coordinator at set times.\n\n  planning.py --dir <COORD_DIR> list\n  planning.py --dir <COORD_DIR> add day 08:00 \"Give me the morning update\"\n  planning.py --dir <COORD_DIR> add week monday 09:00 \"Weekly report\"\n  planning.py --dir <COORD_DIR> add hours 6 \"Check the pending PRs\"\n  planning.py --dir <COORD_DIR> add once 1764800000+120 \"Limit reset: resume the children\"\n      (once, then the task deletes itself; the time is a Unix time, with or without \"+seconds\",\n       or a date: 2026-12-03T14:30)\n  planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>")
 MAX_TASKS = 40
 TEXT_MAX = 2000
-LATE = 12 * 3600  # au-delà de ce retard, une tâche à heure fixe est sautée plutôt que rattrapée
+LATE = 12 * 3600  # beyond this delay, a fixed-time task is skipped rather than caught up
 
 
 def _path(coord):
@@ -43,7 +43,7 @@ def _path(coord):
 
 
 def load(coord):
-    """Les tâches du projet, dans l'ordre de leur création."""
+    """The project's tasks, in the order they were created."""
     try:
         with open(_path(coord), encoding="utf-8") as f:
             data = json.load(f)
@@ -61,7 +61,7 @@ def _save(coord, tasks):
 
 
 def change(coord, edit):
-    """Lit, modifie et récrit les tâches d'un seul tenant : edit(tâches) renvoie la nouvelle liste."""
+    """Reads, edits and rewrites the tasks in one go: edit(tasks) returns the new list."""
     os.makedirs(coord, exist_ok=True)
     with open(os.path.join(coord, ".schedules.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -71,7 +71,7 @@ def change(coord, edit):
 
 
 def parse_clock(text):
-    """« 8:00 », « 08h30 » ou « 8h » -> (heure, minute) ; None si ce n'est pas une heure."""
+    """'8:00', '08h30' or '8h' -> (hour, minute); None if it is not a time."""
     m = re.match(r"^\s*(\d{1,2})\s*(?:[:hH]\s*(\d{1,2})?)?\s*$", str(text))
     if not m:
         return None
@@ -80,7 +80,7 @@ def parse_clock(text):
 
 
 def parse_instant(text):
-    """« 1764800000 », « 1764800000+120 », « 2026-12-03T14:30 » ou « 2026-12-03 14:30 » -> secondes ; None sinon."""
+    """'1764800000', '1764800000+120', '2026-12-03T14:30' or '2026-12-03 14:30' -> seconds; None otherwise."""
     m = re.match(r"^(.*?)(?:\+\s*(\d{1,6}))?$", str(text).strip())
     base, extra = m.group(1).strip(), int(m.group(2) or 0)
     if re.match(r"^\d{9,11}(\.\d+)?$", base):
@@ -92,7 +92,7 @@ def parse_instant(text):
 
 
 def next_run(task, after):
-    """L'instant du prochain déclenchement d'une tâche, strictement après « after » (en secondes)."""
+    """The time of the next run of a task, strictly after 'after' (in seconds)."""
     if task.get("every") == "once":
         return task.get("at") or after
     if task.get("every") == "hours":
@@ -113,7 +113,7 @@ def clock(hour, minute):
 
 
 def describe(task):
-    """« chaque jour à 8 h », « chaque lundi à 9 h », « toutes les 6 heures », « une fois, le 03/12 à 14:30 »."""
+    """'every day at 8:00', 'every Monday at 9:00', 'every 6 hours', 'once, on 12/03 at 14:30'."""
     if task.get("every") == "once":
         return _("once, on %s") % _when(task.get("at"))
     if task.get("every") == "hours":
@@ -126,7 +126,7 @@ def describe(task):
 
 
 def make(every, text, hour=8, minute=0, weekday=0, hours=6, now=None, at=None):
-    """Une nouvelle tâche, vérifiée. Lève ValueError avec une phrase à montrer."""
+    """A new task, checked. Raises ValueError with a sentence to show."""
     now = now or time.time()
     text = " ".join(str(text).split()) if "\n" not in str(text) else str(text).strip()
     if not text:
@@ -167,14 +167,14 @@ def add(coord, task):
 
 
 def update(coord, task_id, **fields):
-    """Modifie une tâche. Renvoie la tâche modifiée, ou None si elle n'existe plus."""
+    """Edits a task. Returns the edited task, or None if it no longer exists."""
     found = []
 
     def edit(tasks):
         for t in tasks:
             if t["id"] == task_id:
                 t.update(fields)
-                if fields.get("active") is True:  # une tâche reprise repart de maintenant, sans rattrapage
+                if fields.get("active") is True:  # a resumed task starts again from now, with no catch-up
                     t["next"] = next_run(t, time.time())
                 found.append(t)
         return tasks
@@ -188,7 +188,7 @@ def remove(coord, task_id):
 
 
 def due(task, now):
-    """« run » si la tâche doit partir maintenant, « late » si son heure est passée depuis trop longtemps, sinon ''."""
+    """'run' if the task should start now, 'late' if its time passed too long ago, '' otherwise."""
     if not task.get("active", True):
         return ""
     nxt = task.get("next") or 0
@@ -203,7 +203,7 @@ def _when(ts):
 
 def main(argv):
     if len(argv) < 3 or argv[0] != "--dir":
-        print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE vient de N_()
+        print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE comes from N_()
         return 2
     coord, cmd, args = argv[1], argv[2], argv[3:]
     try:
@@ -233,7 +233,7 @@ def main(argv):
         elif cmd == "add" and len(args) >= 3 and kind == "once":
             rest = args[1:]
             if len(rest) >= 3 and re.match(r"^\d{4}-\d{2}-\d{2}$", rest[0]) and re.match(r"^\d{1,2}:\d{2}", rest[1]):
-                rest = [rest[0] + "T" + rest[1]] + rest[2:]  # la date et l'heure données en deux mots
+                rest = [rest[0] + "T" + rest[1]] + rest[2:]  # the date and time given as two words
             task = make("once", " ".join(rest[1:]), at=parse_instant(rest[0]))
         elif cmd == "add" and len(args) >= 3 and kind == "hours":
             task = make("hours", " ".join(args[2:]), hours=int(args[1]))
@@ -248,7 +248,7 @@ def main(argv):
             print(_("Task %s removed.") % args[0])
             return 0
         else:
-            print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE vient de N_()
+            print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE comes from N_()
             return 2
         add(coord, task)
         print(_("Task %s scheduled: %s. Next: %s.") % (task["id"], describe(task), _when(task["next"])))

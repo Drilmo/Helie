@@ -19828,22 +19828,22 @@ __END__
 
 tool "$FRONT_BIN_DIR/planning.py" <<'__END__'
 #!/usr/bin/env python3
-"""Tâches planifiées d'un projet : des consignes envoyées au coordinateur à heure fixe.
+"""Scheduled tasks of a project: instructions sent to the coordinator at a fixed time.
 
-Elles vivent dans <COORD_DIR>/schedules.json. Le front de suivi les déclenche à l'heure dite, sans
-consommer de tokens tant qu'il attend ; seule la consigne, une fois envoyée, en consomme.
-Ce programme sert aussi de commande, pour toi et pour le coordinateur (coord/schedule.sh) :
+They live in <COORD_DIR>/schedules.json. The tracking front triggers them at the set time, without
+consuming tokens while it waits; only the instruction, once sent, consumes some.
+This program also serves as a command, for you and for the coordinator (coord/schedule.sh):
 
   planning.py --dir <COORD_DIR> list
-  planning.py --dir <COORD_DIR> add jour 08:00 "Fais-moi le point du matin"
-  planning.py --dir <COORD_DIR> add semaine lundi 09:00 "Rapport de la semaine"
-  planning.py --dir <COORD_DIR> add heures 6 "Vérifie les PR en attente"
-  planning.py --dir <COORD_DIR> add fois 1764800000+120 "Limite réinitialisée : relance les enfants"
-      (une seule fois, puis la tâche s'efface ; l'instant est une heure Unix, avec ou sans « +secondes »,
-       ou une date : 2026-12-03T14:30)
+  planning.py --dir <COORD_DIR> add day 08:00 "Give me the morning update"
+  planning.py --dir <COORD_DIR> add week monday 09:00 "Weekly report"
+  planning.py --dir <COORD_DIR> add hours 6 "Check the pending PRs"
+  planning.py --dir <COORD_DIR> add once 1764800000+120 "Limit reset: resume the children"
+      (only once, then the task deletes itself; the time is a Unix time, with or without "+seconds",
+       or a date: 2026-12-03T14:30)
   planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>
 
-Les mots de commande s'écrivent aussi en anglais : day, week, hours, once, et monday…sunday.
+The command words can also be written in French.
 """
 import datetime
 import fcntl
@@ -19857,14 +19857,14 @@ import time
 import i18n
 from i18n import _, N_
 
-DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]  # i18n-ok : mots de commande lus
+DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]  # i18n-ok : command words that are accepted
 DAYS_EN = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 EVERY = {"jour": "day", "day": "day", "semaine": "week", "week": "week", "heures": "hours", "hours": "hours",
-         "fois": "once", "once": "once"}  # i18n-ok : mots de commande français et anglais
+         "fois": "once", "once": "once"}  # i18n-ok : French and English command words
 USAGE = N_("Scheduled tasks of a project: instructions sent to the coordinator at set times.\n\n  planning.py --dir <COORD_DIR> list\n  planning.py --dir <COORD_DIR> add day 08:00 \"Give me the morning update\"\n  planning.py --dir <COORD_DIR> add week monday 09:00 \"Weekly report\"\n  planning.py --dir <COORD_DIR> add hours 6 \"Check the pending PRs\"\n  planning.py --dir <COORD_DIR> add once 1764800000+120 \"Limit reset: resume the children\"\n      (once, then the task deletes itself; the time is a Unix time, with or without \"+seconds\",\n       or a date: 2026-12-03T14:30)\n  planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>")
 MAX_TASKS = 40
 TEXT_MAX = 2000
-LATE = 12 * 3600  # au-delà de ce retard, une tâche à heure fixe est sautée plutôt que rattrapée
+LATE = 12 * 3600  # beyond this delay, a fixed-time task is skipped rather than caught up
 
 
 def _path(coord):
@@ -19872,7 +19872,7 @@ def _path(coord):
 
 
 def load(coord):
-    """Les tâches du projet, dans l'ordre de leur création."""
+    """The project's tasks, in the order they were created."""
     try:
         with open(_path(coord), encoding="utf-8") as f:
             data = json.load(f)
@@ -19890,7 +19890,7 @@ def _save(coord, tasks):
 
 
 def change(coord, edit):
-    """Lit, modifie et récrit les tâches d'un seul tenant : edit(tâches) renvoie la nouvelle liste."""
+    """Reads, edits and rewrites the tasks in one go: edit(tasks) returns the new list."""
     os.makedirs(coord, exist_ok=True)
     with open(os.path.join(coord, ".schedules.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -19900,7 +19900,7 @@ def change(coord, edit):
 
 
 def parse_clock(text):
-    """« 8:00 », « 08h30 » ou « 8h » -> (heure, minute) ; None si ce n'est pas une heure."""
+    """'8:00', '08h30' or '8h' -> (hour, minute); None if it is not a time."""
     m = re.match(r"^\s*(\d{1,2})\s*(?:[:hH]\s*(\d{1,2})?)?\s*$", str(text))
     if not m:
         return None
@@ -19909,7 +19909,7 @@ def parse_clock(text):
 
 
 def parse_instant(text):
-    """« 1764800000 », « 1764800000+120 », « 2026-12-03T14:30 » ou « 2026-12-03 14:30 » -> secondes ; None sinon."""
+    """'1764800000', '1764800000+120', '2026-12-03T14:30' or '2026-12-03 14:30' -> seconds; None otherwise."""
     m = re.match(r"^(.*?)(?:\+\s*(\d{1,6}))?$", str(text).strip())
     base, extra = m.group(1).strip(), int(m.group(2) or 0)
     if re.match(r"^\d{9,11}(\.\d+)?$", base):
@@ -19921,7 +19921,7 @@ def parse_instant(text):
 
 
 def next_run(task, after):
-    """L'instant du prochain déclenchement d'une tâche, strictement après « after » (en secondes)."""
+    """The time of the next run of a task, strictly after 'after' (in seconds)."""
     if task.get("every") == "once":
         return task.get("at") or after
     if task.get("every") == "hours":
@@ -19942,7 +19942,7 @@ def clock(hour, minute):
 
 
 def describe(task):
-    """« chaque jour à 8 h », « chaque lundi à 9 h », « toutes les 6 heures », « une fois, le 03/12 à 14:30 »."""
+    """'every day at 8:00', 'every Monday at 9:00', 'every 6 hours', 'once, on 12/03 at 14:30'."""
     if task.get("every") == "once":
         return _("once, on %s") % _when(task.get("at"))
     if task.get("every") == "hours":
@@ -19955,7 +19955,7 @@ def describe(task):
 
 
 def make(every, text, hour=8, minute=0, weekday=0, hours=6, now=None, at=None):
-    """Une nouvelle tâche, vérifiée. Lève ValueError avec une phrase à montrer."""
+    """A new task, checked. Raises ValueError with a sentence to show."""
     now = now or time.time()
     text = " ".join(str(text).split()) if "\n" not in str(text) else str(text).strip()
     if not text:
@@ -19996,14 +19996,14 @@ def add(coord, task):
 
 
 def update(coord, task_id, **fields):
-    """Modifie une tâche. Renvoie la tâche modifiée, ou None si elle n'existe plus."""
+    """Edits a task. Returns the edited task, or None if it no longer exists."""
     found = []
 
     def edit(tasks):
         for t in tasks:
             if t["id"] == task_id:
                 t.update(fields)
-                if fields.get("active") is True:  # une tâche reprise repart de maintenant, sans rattrapage
+                if fields.get("active") is True:  # a resumed task starts again from now, with no catch-up
                     t["next"] = next_run(t, time.time())
                 found.append(t)
         return tasks
@@ -20017,7 +20017,7 @@ def remove(coord, task_id):
 
 
 def due(task, now):
-    """« run » si la tâche doit partir maintenant, « late » si son heure est passée depuis trop longtemps, sinon ''."""
+    """'run' if the task should start now, 'late' if its time passed too long ago, '' otherwise."""
     if not task.get("active", True):
         return ""
     nxt = task.get("next") or 0
@@ -20032,7 +20032,7 @@ def _when(ts):
 
 def main(argv):
     if len(argv) < 3 or argv[0] != "--dir":
-        print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE vient de N_()
+        print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE comes from N_()
         return 2
     coord, cmd, args = argv[1], argv[2], argv[3:]
     try:
@@ -20062,7 +20062,7 @@ def main(argv):
         elif cmd == "add" and len(args) >= 3 and kind == "once":
             rest = args[1:]
             if len(rest) >= 3 and re.match(r"^\d{4}-\d{2}-\d{2}$", rest[0]) and re.match(r"^\d{1,2}:\d{2}", rest[1]):
-                rest = [rest[0] + "T" + rest[1]] + rest[2:]  # la date et l'heure données en deux mots
+                rest = [rest[0] + "T" + rest[1]] + rest[2:]  # the date and time given as two words
             task = make("once", " ".join(rest[1:]), at=parse_instant(rest[0]))
         elif cmd == "add" and len(args) >= 3 and kind == "hours":
             task = make("hours", " ".join(args[2:]), hours=int(args[1]))
@@ -20077,7 +20077,7 @@ def main(argv):
             print(_("Task %s removed.") % args[0])
             return 0
         else:
-            print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE vient de N_()
+            print(_(USAGE), file=sys.stderr)  # i18n-ok : USAGE comes from N_()
             return 2
         add(coord, task)
         print(_("Task %s scheduled: %s. Next: %s.") % (task["id"], describe(task), _when(task["next"])))
@@ -21498,23 +21498,24 @@ chmod +x "$MEMORY_BIN"
 
 tool "$FRONT_BIN_DIR/planmcp.py" <<'__END__'
 #!/usr/bin/env python3
-"""Outil de plan des sessions d'un projet : un petit serveur MCP, sans rien installer d'autre que Python.
+"""Plan tool for a project's sessions: a small MCP server, with nothing to install beyond Python.
 
-Claude Code le lance pour chaque session du projet (coordinateur et enfants) et lui parle sur son entrée et sa
-sortie standard. Il offre un seul outil, « plan » : la session y donne la liste entière de ses étapes, avec leur
-état, à chaque changement. Ce programme vérifie la liste et répond où en est le plan. Il ne garde rien : c'est
-le hook des sessions (coord/session-context.py) qui enregistre le plan dans <COORD_DIR>/plans/, où le front le
-lit pour l'afficher en bas du fil, et d'où il est rappelé à la session à chaque tour.
+Claude Code launches it for each session of the project (coordinator and children) and talks to it on its
+standard input and output. It offers a single tool, "plan": the session gives it the full list of its steps,
+with their state, at every change. This program checks the list and answers where the plan stands. It keeps
+nothing: it is the sessions' hook (coord/session-context.py) that records the plan in <COORD_DIR>/plans/,
+where the front reads it to display it at the bottom of the thread, and from where it is recalled to the
+session at each turn.
 
-Protocole : MCP sur stdio, un message JSON-RPC par ligne (initialize, tools/list, tools/call, ping).
+Protocol: MCP over stdio, one JSON-RPC message per line (initialize, tools/list, tools/call, ping).
 """
 import json
 import sys
 
 import i18n  # noqa: E402,F401
-from i18n import _, N_  # noqa: E402,F401  (le code s'écrit en anglais : voir docs/i18n.md)
+from i18n import _, N_  # noqa: E402,F401  (the code is written in English: see docs/i18n.md)
 
-STATES = ("a-faire", "en-cours", "fait")  # i18n-ok : les états du plan, rangés par le hook et lus par le front
+STATES = ("a-faire", "en-cours", "fait")  # i18n-ok : the plan states, written by the hook and read by the front
 MAX_STEPS = 12
 TEXT_MAX = 160
 
@@ -21522,31 +21523,31 @@ DESCRIPTION = N_(('Keep your work plan. The person sees it live in their trackin
          'When to use it: as soon as a job takes more than one step. Not for a question or a one-step action. Reserved for the session itself: an agent it launched (workflow, sub-agent) does not call it, it hands its result back to the session.\n'
          'How: send the WHOLE list of steps, in order, at every change. Each step is short, in the imperative (7 words at most), with its state: “a-faire”, “en-cours” or “fait”. Only one step “en-cours” at a time. Set a step to “fait” as soon as it is finished, and the next one to “en-cours” in the same call.\n'
          'A step that is waiting for someone (a child, a PR merge, an answer) stays “en-cours”: say what it is waiting for in “note”.\n'
-         'To save time, call this tool in the same message as another tool call (the one that starts the step), never alone when you can avoid it. If the plan changes, send the new list again.'))  # i18n-ok : les états a-faire, en-cours, fait et le champ note sont des identifiants
+         'To save time, call this tool in the same message as another tool call (the one that starts the step), never alone when you can avoid it. If the plan changes, send the new list again.'))  # i18n-ok : the states a-faire, en-cours, fait and the field note are identifiers
 STEPS_TEXT = N_('All the steps of the plan, in order. Replaces the previous list.')
 STEP_TEXT = N_('The step, short, in the imperative.')
 NOTE_TEXT = N_('Optional: what the step is waiting for, in a few words.')
 
 
 def tool():
-    """La description de l'outil, lue par Claude : dans la langue d'Helie. Les noms des champs et les états
-    (etapes, texte, etat, note ; a-faire, en-cours, fait) sont des identifiants, ils ne changent pas."""
+    """The description of the tool, read by Claude: in Helie's language. The field names and the states
+    (etapes, texte, etat, note; a-faire, en-cours, fait) are identifiers, they do not change."""
     return {
         "name": "plan",
-        "_meta": {"anthropic/alwaysLoad": True},  # chargé d'emblée par Claude Code, sans recherche d'outil préalable
-        "description": _(DESCRIPTION),  # i18n-ok : marqué par N_
+        "_meta": {"anthropic/alwaysLoad": True},  # loaded upfront by Claude Code, with no prior tool lookup
+        "description": _(DESCRIPTION),  # i18n-ok : marked by N_
         "inputSchema": {
             "type": "object",
             "properties": {
                 "etapes": {
                     "type": "array", "minItems": 1, "maxItems": MAX_STEPS,
-                    "description": _(STEPS_TEXT),  # i18n-ok : marqué par N_
+                    "description": _(STEPS_TEXT),  # i18n-ok : marked by N_
                     "items": {
                         "type": "object",
                         "properties": {
-                            "texte": {"type": "string", "description": _(STEP_TEXT)},  # i18n-ok : marqué par N_
+                            "texte": {"type": "string", "description": _(STEP_TEXT)},  # i18n-ok : marked by N_
                             "etat": {"type": "string", "enum": list(STATES)},
-                            "note": {"type": "string", "description": _(NOTE_TEXT)},  # i18n-ok : marqué par N_
+                            "note": {"type": "string", "description": _(NOTE_TEXT)},  # i18n-ok : marked by N_
                         },
                         "required": ["texte", "etat"],
                     },
@@ -21558,7 +21559,7 @@ def tool():
 
 
 def clean(args):
-    """Les étapes telles qu'elles seront gardées : [{texte, etat, note}]. Lève ValueError avec une phrase à dire."""
+    """The steps as they will be kept: [{texte, etat, note}]. Raises ValueError with a sentence to say."""
     steps = (args or {}).get("etapes")
     if not isinstance(steps, list) or not steps:
         raise ValueError(_("Give the list of steps in “etapes”: at least one."))
@@ -21570,7 +21571,7 @@ def clean(args):
             raise ValueError(_("Step %d: expected an object with “texte” and “etat”.") % n)
         text = " ".join(str(step.get("texte") or "").split())
         state = str(step.get("etat") or "").strip().lower().replace("_", "-").replace(" ", "-")
-        state = {"à-faire": "a-faire", "pending": "a-faire", "in-progress": "en-cours", "completed": "fait", "faite": "fait",  # i18n-ok : états acceptés aussi en anglais
+        state = {"à-faire": "a-faire", "pending": "a-faire", "in-progress": "en-cours", "completed": "fait", "faite": "fait",  # i18n-ok : states also accepted in English
                  "todo": "a-faire", "to-do": "a-faire", "doing": "en-cours", "done": "fait"}.get(state, state)
         if not text:
             raise ValueError(_("Step %d: the text is missing.") % n)
@@ -21581,7 +21582,7 @@ def clean(args):
 
 
 def summary(steps):
-    """Ce que l'outil répond à la session : où en est son plan, et ce qui cloche s'il y a lieu."""
+    """What the tool answers to the session: where its plan stands, and what is wrong if anything is."""
     done = [s for s in steps if s["etat"] == "fait"]
     doing = [s for s in steps if s["etat"] == "en-cours"]
     todo = [s for s in steps if s["etat"] == "a-faire"]
@@ -21598,7 +21599,7 @@ def summary(steps):
 
 
 def answer(req):
-    """La réponse à une requête, ou None pour une notification."""
+    """The answer to a request, or None for a notification."""
     method, rid = req.get("method"), req.get("id")
     if rid is None:
         return None
