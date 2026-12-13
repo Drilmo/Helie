@@ -73,10 +73,7 @@ in [docs/i18n.md](docs/i18n.md). Read it before you touch a user-facing text.
 ## Checks to run before a pull request
 
 ```sh
-python3 scripts/mirror.py check .                # everything must be "identical"
-python3 scripts/i18n_check.py --strict           # every text shown to users is translated
-python3 -m unittest discover -s tests            # no dependency
-for f in install-coordinator.sh front.sh i18n.sh; do bash -n "$f"; done  # shell syntax
+scripts/check.sh
 ```
 
 The last one catches shell syntax errors in the installer and in the scripts. `bash -n` checks only the first file
