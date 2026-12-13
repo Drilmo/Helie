@@ -255,3 +255,6 @@ organized and what to check before a pull request. Issues labelled
 ## License
 
 [MIT](LICENSE).
+
+Helie is an independent project. It is not affiliated with, endorsed by or sponsored by Anthropic, nor by the
+authors of claude-swap. Claude and Claude Code are trademarks of Anthropic.

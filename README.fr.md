@@ -258,3 +258,6 @@ départ. Le français est bienvenu dans les issues.
 ## Licence
 
 [MIT](LICENSE).
+
+Helie est un projet indépendant, sans lien avec Anthropic ni avec les auteurs de claude-swap, qui ne l'approuvent ni
+ne le soutiennent. Claude et Claude Code sont des marques d'Anthropic.
