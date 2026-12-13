@@ -14,7 +14,7 @@ Ce programme sert aussi de commande, pour toi et pour le coordinateur (coord/sch
        ou une date : 2026-12-03T14:30)
   planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>
 
-Les mots de commande s'écrivent aussi en anglais : day, week, hours, once, et monday…sunday.
+Les mots de commande s'écrivent aussi en anglais : day, week, hours, once, et monday…sunday ; en espagnol : día, semana, horas, vez, et lunes…domingo.
 """
 import datetime
 import fcntl
@@ -30,8 +30,10 @@ from i18n import _, N_
 
 DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]  # i18n-ok : mots de commande lus
 DAYS_EN = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]  # i18n-ok : mots de commande espagnols
 EVERY = {"jour": "day", "day": "day", "semaine": "week", "week": "week", "heures": "hours", "hours": "hours",
-         "fois": "once", "once": "once"}  # i18n-ok : mots de commande français et anglais
+         "fois": "once", "once": "once", "día": "day", "dia": "day", "semana": "week", "horas": "hours",
+         "vez": "once"}  # i18n-ok : mots de commande français, anglais et espagnols
 USAGE = N_("Scheduled tasks of a project: instructions sent to the coordinator at set times.\n\n  planning.py --dir <COORD_DIR> list\n  planning.py --dir <COORD_DIR> add day 08:00 \"Give me the morning update\"\n  planning.py --dir <COORD_DIR> add week monday 09:00 \"Weekly report\"\n  planning.py --dir <COORD_DIR> add hours 6 \"Check the pending PRs\"\n  planning.py --dir <COORD_DIR> add once 1764800000+120 \"Limit reset: resume the children\"\n      (once, then the task deletes itself; the time is a Unix time, with or without \"+seconds\",\n       or a date: 2026-12-03T14:30)\n  planning.py --dir <COORD_DIR> pause <id> | resume <id> | remove <id>")
 MAX_TASKS = 40
 TEXT_MAX = 2000
@@ -223,9 +225,10 @@ def main(argv):
             weekday = 0
             if kind == "week":
                 day = rest[0].lower()
-                if day not in DAYS + DAYS_EN or len(rest) < 3:
+                if day not in DAYS + DAYS_EN + DAYS_ES or len(rest) < 3:
                     raise ValueError(_('Usage: add week <monday…sunday> <hh:mm> "instruction"'))
-                weekday, rest = (DAYS.index(day) if day in DAYS else DAYS_EN.index(day)), rest[1:]
+                weekday = (DAYS.index(day) if day in DAYS else DAYS_EN.index(day) if day in DAYS_EN else DAYS_ES.index(day))
+                rest = rest[1:]
             at = parse_clock(rest[0])
             if at is None:
                 raise ValueError(_("Unreadable time: write 08:00 or 8:30."))

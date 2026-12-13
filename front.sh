@@ -19,9 +19,12 @@ if [ -f "$FRONT/config.env" ]; then
   source "$FRONT/config.env"
 fi
 # Messages in Helie's language, as in the coord scripts (i18n.sh next to this script; without it, in English).
-I18N_CATALOG="$BIN/locales/fr.json"
 # shellcheck source=/dev/null
 . "$BIN/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+case "${I18N_LANG:-en}" in
+  en) ;;
+  *) I18N_CATALOG="$BIN/locales/$I18N_LANG.json" ;;
+esac
 PORT="${FRONT_PORT:-8765}"
 TS_PORT="${FRONT_TS_PORT:-8443}"
 USE_TS="${FRONT_TAILSCALE:-on}"

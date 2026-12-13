@@ -258,7 +258,7 @@ class Language(unittest.TestCase):
         ui.i18n.set_lang(self.before, persist=False)
 
     def test_block(self):
-        for code in ("fr", "en"):
+        for code in ("fr", "en", "es"):
             ui.i18n.set_lang(code, persist=False)
             h = ui.language_block("tok", "/p/x/")
             self.assertIn('action="/langue"', h)
@@ -267,5 +267,6 @@ class Language(unittest.TestCase):
             self.assertEqual(re.findall(r'value="(\w+)" lang="\w+" aria-pressed="true"', h), [code])
             self.assertIn('lang="fr" aria-pressed="%s">Français<' % ("true" if code == "fr" else "false"), h)
             self.assertIn('>English<', h)
+            self.assertIn('>Español<', h)
         ui.i18n.set_lang("fr", persist=False)
         self.assertIn(">Langue<", ui.language_block("tok"))

@@ -8,7 +8,7 @@ import sys
 
 NAMES = {'"$KB_BIN"': "kb", '"$FRONT_SH"': "front.sh"}
 FILES = ["front.py", "ui.py", "planning.py", "webpush.py", "customview.py", "memfile.py", "planmcp.py",
-         "accounts.py", "stats.py", "codestats.py", "autoswitch.py", "i18n.py", "locales/fr.json"]
+         "accounts.py", "stats.py", "codestats.py", "autoswitch.py", "i18n.py", "locales/fr.json", "locales/es.json"]
 for f in FILES:
     NAMES['"$FRONT_BIN_DIR/%s"' % f] = f
 SH_HEAD = "IFS= read -r -d '' I18N_SH <<'__SH__' || true"

@@ -1,4 +1,4 @@
-"""Langue d'Helie : l'anglais ou le français.
+"""Langue d'Helie : l'anglais, le français ou l'espagnol.
 
 Le code est écrit en anglais, à la manière de gettext : _("Projects") rend « Projets » en français, et le texte
 tel quel en anglais (ou tant qu'il n'a pas de traduction). Chaque autre langue a son catalogue dans locales/
@@ -10,7 +10,7 @@ tel quel en anglais (ou tant qu'il n'a pas de traduction). Chaque autre langue a
   form(n, un, plusieurs)   la forme qui convient au nombre, traduite (sans le nombre)
   thousands, decimal, percent, clock, money, date_text… : nombres et dates à la façon de la langue
 
-La langue : HELIE_LANG (fr ou en) s'il est donné ; sinon le fichier « lang » des données du front
+La langue : HELIE_LANG (fr, en ou es) s'il est donné ; sinon le fichier « lang » des données du front
 (HELIE_DATA/lang, ou ~/.claude-coord/_front/lang), écrit par l'installeur et par le front ; sinon la langue du
 Mac (le français s'il est la première langue préférée) ; sinon l'anglais. Le fichier est relu au plus toutes les
 dix secondes : un changement fait depuis le front gagne aussi les autres programmes (superviseur, scripts).
@@ -26,9 +26,9 @@ import tempfile
 import threading
 import time
 
-LANGS = ("en", "fr")
+LANGS = ("en", "fr", "es")
 SOURCE = "en"  # la langue du code
-NAMES = {"fr": "Français", "en": "English"}  # i18n-ok
+NAMES = {"fr": "Français", "en": "English", "es": "Español"}  # i18n-ok
 CTX = "\x04"  # sépare le contexte du texte dans une clé du catalogue, comme gettext
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -73,11 +73,12 @@ def _resolve():
             return code
     except OSError:
         pass
-    return "fr" if _mac_lang() == "fr" else "en"
+    mac = _mac_lang()
+    return mac if mac in LANGS else "en"
 
 
 def lang():
-    """« fr » ou « en »."""
+    """« fr », « en » ou « es »."""
     if _state["forced"]:
         return _state["forced"]
     now = time.time()
@@ -178,15 +179,19 @@ def form(n, one, many, zero_one=False):
     (« 0 PRs merged ») ; en français, zero_one=True met aussi 0 au singulier (« 0 PR fusionnée »)."""
     if lang() == "fr":
         return _(one) if (n < 2 if zero_one else n == 1) else _(many)  # i18n-ok : marqués à l'appel de form()
-    return one if n == 1 else many
+    return _(one) if n == 1 else _(many)  # i18n-ok : marqués à l'appel de form()
 
 
 # --------------------------------------------------------------------------- nombres
 
 def thousands(n):
-    """926069 -> « 926 069 » (espace fine insécable) en français, « 926,069 » en anglais."""
+    """926069 -> « 926 069 » (espace fine insécable) en français, « 926.069 » en espagnol, « 926,069 » en anglais."""
     s = "{:,}".format(int(n))
-    return s if lang() == "en" else s.replace(",", " ")
+    if lang() == "en":
+        return s
+    if lang() == "es":
+        return s.replace(",", ".")
+    return s.replace(",", " ")
 
 
 def decimal(x, digits=1):
@@ -207,14 +212,14 @@ def money(x):
 
 def clock(h, m, always_minutes=False):
     """« 9 h 04 », « 9 h » / « 9:04 », « 9:00 »."""
-    if lang() == "en":
+    if lang() != "fr":
         return "%d:%02d" % (h, m)
     return "%d h %02d" % (h, m) if (m or always_minutes) else "%d h" % h
 
 
 def hours_minutes(h, m):
     """Une durée en heures et minutes : « 1 h 53 » / « 1 h 53 min » (l'anglais dit l'unité des minutes)."""
-    return ("%d h %02d min" if lang() == "en" else "%d h %02d") % (h, m)
+    return ("%d h %02d" if lang() == "fr" else "%d h %02d min") % (h, m)
 
 
 def upper_first(text):
@@ -224,19 +229,24 @@ def upper_first(text):
 
 def day_unit():
     """L'abréviation du jour dans une durée : « 6 j » / « 6 d »."""
-    return "d" if lang() == "en" else "j"
+    return "j" if lang() == "fr" else "d"
 
 
 DAYS = {"fr": ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"],
-        "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+        "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "es": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]}  # i18n-ok : noms espagnols
 DAYS_SHORT = {"fr": ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."],
-              "en": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}
+              "en": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+              "es": ["lun.", "mar.", "mié.", "jue.", "vie.", "sáb.", "dom."]}  # i18n-ok : noms espagnols
 MONTHS = {"fr": ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",  # i18n-ok
                  "novembre", "décembre"],  # i18n-ok
           "en": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-                 "November", "December"]}
+                 "November", "December"],
+          "es": ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",  # i18n-ok : noms espagnols
+                 "noviembre", "diciembre"]}  # i18n-ok : noms espagnols
 MONTHS_SHORT = {"fr": ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."],  # i18n-ok
-                "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]}
+                "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+                "es": ["ene.", "feb.", "mar.", "abr.", "may.", "jun.", "jul.", "ago.", "sept.", "oct.", "nov.", "dic."]}  # i18n-ok : noms espagnols
 
 
 def day_name(weekday, short=False):
@@ -250,7 +260,8 @@ def month_name(month, short=False):
 
 def date_text(d, weekday=False, year=False, short=False, short_day=None):
     """Une date, à la façon de la langue. d : date, datetime ou horodatage.
-    fr : « vendredi 1er décembre 2026 », « 11 déc. » ; en : « Friday, December 1, 2026 », « Dec 11 ».
+    fr : « vendredi 1er décembre 2026 », « 11 déc. » ; en : « Friday, December 1, 2026 », « Dec 11 » ;
+    es : « martes 1 de diciembre de 2026 », « 11 dic. ».
     short abrège le mois et le jour ; short_day=False garde le jour en toutes lettres (« samedi 12 déc. »)."""
     if isinstance(d, (int, float)):
         d = datetime.datetime.fromtimestamp(d)
@@ -262,6 +273,11 @@ def date_text(d, weekday=False, year=False, short=False, short_day=None):
         if year:
             out += ", %d" % d.year
         return ("%s, %s" % (day, out)) if weekday else out
+    if code == "es":
+        out = "%d de %s" % (d.day, month)
+        if year:
+            out += " de %d" % d.year
+        return ("%s %s" % (day, out)) if weekday else out
     out = "%s %s" % ("1er" if d.day == 1 else d.day, month)
     if year:
         out += " %d" % d.year

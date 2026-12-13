@@ -178,7 +178,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase` |
 | `FRONT` | `on` | the front shared by all your projects |
 | `AUTOSTART` | `on` | the supervisor and the front start again on their own when you log in |
-| `HELIE_LANG` | the language already chosen, else the Mac's | `en` or `fr`; the front's "Language" setting takes over afterwards |
+| `HELIE_LANG` | the language already chosen, else the Mac's | `en`, `fr` or `es`; the front's "Language" setting takes over afterwards |
 
 ### What the installation writes on your machine
 

@@ -3470,7 +3470,7 @@ def date_long(ts):
     return i18n.date_text(ts, weekday=True, short=True, short_day=False)
 
 
-LANG_NAMES = (("en", "English"), ("fr", "Français"))  # i18n-ok : chaque langue se nomme dans sa propre langue
+LANG_NAMES = (("en", "English"), ("fr", "Français"), ("es", "Español"))  # i18n-ok : chaque langue se nomme dans sa propre langue
 
 
 def language_block(token, back="/"):

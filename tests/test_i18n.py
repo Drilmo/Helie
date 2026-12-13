@@ -30,6 +30,23 @@ class Catalog(unittest.TestCase):
         self.assertEqual(list(data), sorted(data))
         self.assertTrue(all(isinstance(v, str) and v.strip() for v in data.values()))
 
+    def test_every_language_catalog_is_complete(self):
+        fr = json.loads(open(os.path.join(ROOT, "locales", "fr.json"), encoding="utf-8").read())
+        for code in i18n.LANGS:
+            if code == "en":
+                continue
+            text = open(os.path.join(ROOT, "locales", "%s.json" % code), encoding="utf-8").read()
+            data = json.loads(text)
+            self.assertEqual(list(data), sorted(data), code)
+            self.assertEqual(set(data), set(fr), code)
+            self.assertTrue(all(isinstance(v, str) and v.strip() for v in data.values()), code)
+            for key, value in data.items():
+                self.assertEqual(i18n_check.problems(key, value), [], "%s: %r" % (code, key))
+            report = i18n_check.check([os.path.join(ROOT, f) for f in DONE], data)
+            for path, r in report.items():
+                self.assertEqual(r["missing"], [], "%s/%s" % (code, os.path.basename(path)))
+                self.assertEqual(r["bad"], [], "%s/%s" % (code, os.path.basename(path)))
+
     def test_done_programs_are_fully_translated(self):
         report = i18n_check.check([os.path.join(ROOT, f) for f in DONE], i18n_check.load_catalog())
         for path, r in report.items():
@@ -89,6 +106,21 @@ class Formats(unittest.TestCase):
                               i18n.date_text(d, short=True)),
                              ("Tuesday, December 1, 2026", "9:04", "9:00", "Dec 1"))
 
+    def test_spanish_numbers_dates_and_plurals(self):
+        d = datetime.datetime(2026, 12, 1, 9, 4)
+        with i18n.override("es"):
+            self.assertEqual(i18n.lang(), "es")
+            self.assertEqual(i18n._("Projects"), "Proyectos")
+            self.assertEqual((i18n.thousands(926069), i18n.decimal(3.25, 1), i18n.percent(32), i18n.money(120.05)),
+                             ("926.069", "3,2", "32 %", "120,05 $"))
+            self.assertEqual((i18n.date_text(d, weekday=True, year=True), i18n.clock(9, 4), i18n.clock(9, 0),
+                              i18n.date_text(d, short=True), i18n.day_unit()),
+                             ("martes 1 de diciembre de 2026", "9:04", "9:00", "1 de dic.", "d"))
+            self.assertEqual(i18n.form(1, "never", "every hour"), "nunca")
+            self.assertEqual(i18n.form(0, "never", "every hour"), "cada hora")
+            self.assertEqual(i18n.day_name(2), "miércoles")
+            self.assertEqual(i18n.month_name(9), "septiembre")
+
     def test_plural_forms(self):
         # en français, zero_one met 0 au singulier ; en anglais, seul 1 l'est
         self.assertEqual(i18n.form(0, "never", "every hour", zero_one=True), "jamais")
@@ -105,6 +137,17 @@ class Planning(unittest.TestCase):
         with i18n.override("en"):
             self.assertEqual(planning.describe(week), "every Monday at 9:00")
             self.assertEqual(planning.describe({"every": "hours", "hours": 6}), "every 6 hours")
+        with i18n.override("es"):
+            self.assertEqual(planning.describe(week), "cada lunes en 9:00")
+
+    def test_spanish_command_words(self):
+        d = tempfile.mkdtemp()
+        with i18n.override("es"):
+            self.assertEqual(planning.main(["--dir", d, "add", "semana", "miércoles", "09:00", "Informe"]), 0)
+            tasks = planning.load(d)
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["weekday"], 2)
+            self.assertEqual(planning.describe(tasks[0]), "cada miércoles en 9:00")
 
 
 def _clean_env(**extra):
@@ -144,12 +187,33 @@ class DataFolder(unittest.TestCase):
         with open(os.path.join(data, "config.env"), "w") as f:
             f.write("FRONT_PORT='abc'\nFRONT_TAILSCALE='off'\n")
         for code, want in (("fr", "FRONT_PORT et FRONT_TS_PORT doivent être des nombres."),
-                           ("en", "FRONT_PORT and FRONT_TS_PORT must be numbers.")):
+                           ("en", "FRONT_PORT and FRONT_TS_PORT must be numbers."),
+                           ("es", "FRONT_PORT y FRONT_TS_PORT deben ser números.")):
             with open(os.path.join(data, "lang"), "w") as f:
                 f.write(code + "\n")
             r = subprocess.run(["bash", os.path.join(ROOT, "front.sh"), "status"], capture_output=True, text=True,
                                env=_clean_env(HOME=home, HELIE_DATA=data, PATH=os.environ["PATH"]))
             self.assertEqual((r.returncode, r.stderr.strip()), (1, want))
+
+    def test_i18n_sh_looks_up_spanish(self):
+        sh = os.path.join(ROOT, "i18n.sh")
+        script = '. "%s"; t "Add a project"' % sh
+        env = _clean_env(HELIE_LANG="es", KB_BIN=os.path.join(ROOT, "kb"))
+        out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "Agregar un proyecto")
+
+    def test_session_context_knows_spanish(self):
+        head = "tool coord/%s <<'__END__'"
+        lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
+        i = lines.index(head % "session-context.py")
+        ns = {"__name__": "coord_test"}
+        exec(compile("\n".join(lines[i + 1:lines.index("__END__", i + 1)]), "session-context.py", "exec"), ns)
+        self.assertEqual(ns["LANG_NAMES"]["es"], "Spanish")
+        with mock.patch.dict(os.environ, {"HELIE_LANG": "es"}, clear=False):
+            self.assertEqual(ns["lang_code"]({}), "es")
+        text = "\n".join(lines)
+        self.assertIn('[ "$HELIE_LANG" != "es" ]', text)
+        self.assertIn("Eres el coordinador del proyecto.", text)
 
     def test_coord_python_takes_the_project_folder(self):
         head = "tool coord/%s <<'__END__'"

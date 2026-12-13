@@ -717,7 +717,7 @@
 "Grouped by launch date": "Rangés par date de lancement",
 "Grouped by repository": "Rangés par dépôt",
 "Grouped by status": "Rangés par état",
-"HELIE_LANG must be fr or en.": "HELIE_LANG doit valoir fr ou en.",
+"HELIE_LANG must be en, fr or es.": "HELIE_LANG doit valoir en, fr ou es.",
 "Handed to the coordinator (%s). It answers the child or resumes it; if it needs you, it will tell you.": "Transmis au coordinateur (%s). Il répond à l'enfant ou le relance ; s'il a besoin de toi, il te le dira.",
 "Handed to the coordinator, who is handling it. Your message resumes it right away.": "Transmis au coordinateur, qui s'en occupe. Ton message le relance tout de suite.",
 "Handed to the coordinator: %s.": "Transmis au coordinateur : %s.",

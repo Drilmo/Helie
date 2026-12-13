@@ -46,17 +46,18 @@ LONG = 8000           # un sujet par fichier : au-delà, il gagne à être déco
 # sous le titre d'une langue comme de l'autre (same_section).
 SECTIONS = {"project": N_("Where things stand"), "feedback": N_("My rules"), "reference": N_("Reference"),
             "user": N_("Reference")}
-TODOS = ("[à compléter", "[to complete")  # i18n-ok : ce que les modèles laissent à remplir, écrit dans les fichiers : lu dans les deux langues
+TODOS = ("[à compléter", "[to complete", "[para completar")  # i18n-ok : ce que les modèles laissent à remplir, écrit dans les fichiers : lu dans les deux langues
 
 USAGE = N_('Project memory: one file per subject in <COORD_DIR>/project/, in the shape of Claude\'s projects.\n\nEveryone writes to the same place: the coordinator, each child (the memory of its task, the lessons it draws\nfrom it) and you from the front. This program creates the files in the right shape, checks that they keep it,\nand maintains their date and their line in the MEMORY.md index. It uses no tokens.\n\n  memfile.py --dir <COORD_DIR> new <name> --type project|feedback|reference|user --description "…" [--titre "…"] [--section "…"]\n  memfile.py --dir <COORD_DIR> task <child> [--titre "…"]      the memory of a child\'s task\n  memfile.py --dir <COORD_DIR> close <child> "what happened"  notes the end of a task in its memory (supervisor)\n  memfile.py --dir <COORD_DIR> check [<name> …]                   what departs from the shape\n  memfile.py --dir <COORD_DIR> list                              the files, their type, their subject\n  memfile.py --dir <COORD_DIR> dates                             sets the date of files that have none yet\n  memfile.py --dir <COORD_DIR> format                            a reminder of the shape\n\nThe shape of a file:\n  ---\n  name: <the file name, without .md>\n  description: <one line: what you find in it, to decide whether to open it>\n  metadata:\n    type: project | feedback | reference | user\n    modified: <date of the last write, maintained automatically>\n  ---\n  <the fact>\nFor a piece of feedback (type feedback), the fact is written like this: the rule in one sentence; the person\'s\nexact words, in quotes, with their date; a "Reading:" line (what the coordinator draws from it); a "Why:" line;\na "How to apply:" line. Files refer to one another with [[name]].')
 FORM_TEXT = N_("Shape of a memory file: a header between two “---” lines (name: the file name without .md; description: one line saying what you find in it; metadata, with below it, indented, type: project, feedback, reference or user, and modified: the date, maintained automatically), then the fact. For a piece of feedback (type feedback): the rule in one sentence, the person's exact words in quotes with their date, a “Reading:” line (what you draw from it to act), a “Why:” line, a “How to apply:” line. Refer to linked files with [[name]].")  # memfile.FORM le rend dans la langue d'Helie à chaque lecture (voir __getattr__)
 
 MONTHS = "janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre"  # i18n-ok : dates écrites dans les fichiers
 MONTHS_EN = "January|February|March|April|May|June|July|August|September|October|November|December"
+MONTHS_ES = "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre"  # i18n-ok : dates en espagnol, écrites dans les fichiers
 RE_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{1,2}(?:er)?\s+(?:%s)\s+\d{4}\b"
-                     r"|\b(?:%s)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b" % (MONTHS, MONTHS_EN), re.I)
+                     r"|\b(?:%s)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b|\b\d{1,2} de (?:%s) de \d{4}\b" % (MONTHS, MONTHS_EN, MONTHS_ES), re.I)
 RE_QUOTE = re.compile(r"«[^»]{3,}»|“[^”]{3,}”|\"[^\"\n]{3,}\"")
-RE_READING = re.compile(r"^\W{0,4}(?:lecture|reading)\b", re.I | re.M)  # i18n-ok : la ligne « Lecture : » d'un retour, dans les deux langues
+RE_READING = re.compile(r"^\W{0,4}(?:lecture|reading|lectura)\b", re.I | re.M)  # i18n-ok : la ligne « Lecture : » d'un retour, dans les deux langues
 RE_WHY = re.compile(r"^\W{0,4}why\s*\W{0,2}:", re.I | re.M)
 RE_HOW = re.compile(r"^\W{0,4}how to apply\s*\W{0,2}:", re.I | re.M)
 RE_LINK = re.compile(r"\[\[([^\[\]|#\n]+)\]\]")
@@ -85,9 +86,12 @@ def section_name(kind):
 def same_section(section):
     """Les titres sous lesquels une rubrique de l'index peut déjà être écrite : le sien et sa traduction."""
     out = {section.strip().lower()}
-    for en, fr in i18n.catalog("fr").items():
-        if section in (en, fr):
-            out |= {en.strip().lower(), fr.strip().lower()}
+    for code in i18n.LANGS:
+        if code == i18n.SOURCE:
+            continue
+        for en, tr in i18n.catalog(code).items():
+            if section in (en, tr):
+                out |= {en.strip().lower(), tr.strip().lower()}
     return out
 
 

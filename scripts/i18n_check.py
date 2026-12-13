@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Vérifie la traduction d'Helie. Le code est écrit en anglais ; chaque texte marqué doit avoir sa traduction dans
-locales/fr.json, sans placeholder ni balise perdus, et aucun texte français ne doit rester dans le code.
+locales/<langue>.json (fr par défaut), sans placeholder ni balise perdus, et aucun texte français ne doit rester dans le code.
 
   python3 scripts/i18n_check.py [fichiers…]            résumé par fichier (tous les programmes sans argument)
   python3 scripts/i18n_check.py --list fichier.py      détail : textes sans traduction, français restant
   python3 scripts/i18n_check.py --missing out.json f…  écrit les textes sans traduction : {"English": ""}, à remplir
   python3 scripts/i18n_check.py --strict f…            code 1 au moindre manque, erreur ou texte français
+  python3 scripts/i18n_check.py --lang es              vérifie locales/es.json au lieu de locales/fr.json
 
 Un texte est marqué quand il est l'argument littéral de _(), N_(), p_(contexte, …), ou de form(), plural(),
 plural0(), count() (le singulier et le pluriel), appelés directement ou par ui. / i18n. Un texte français qui doit
@@ -253,13 +254,18 @@ def check(paths, catalog):
 def main(argv):
     args = list(argv)
     show, strict, out = "--list" in args, "--strict" in args, None
+    code = "fr"
+    if "--lang" in args:
+        i = args.index("--lang")
+        code = args[i + 1]
+        del args[i:i + 2]
     if "--missing" in args:
         i = args.index("--missing")
         out = args[i + 1]
         del args[i:i + 2]
     args = [a for a in args if a not in ("--list", "--strict")]
     paths = [a if os.path.isabs(a) else os.path.join(ROOT, a) for a in (args or PROGRAMS)]
-    catalog = load_catalog()
+    catalog = load_catalog(code)
     report = check(paths, catalog)
     used, failed = set(), False
     for path, r in report.items():
@@ -286,7 +292,7 @@ def main(argv):
         # « plural\x04X » : le pluriel d'un texte X marqué par N_(), demandé par p_("plural", X) avec X variable.
         unused = sorted(k for k in set(catalog) - used if not (k.startswith("plural" + CTX) and k[7:] in used))
         if unused:
-            print("%d translations are no longer used (remove them from locales/fr.json)" % len(unused))
+            print("%d translations are no longer used (remove them from locales/%s.json)" % (len(unused), code))
     return 1 if (strict and failed) else 0
 
 
