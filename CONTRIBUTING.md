@@ -113,6 +113,17 @@ Those commands change your real accounts and sessions. Replace them with fakes.
 - For a change in the front, add screenshots. Make them with invented data: never personal paths or e-mail
   addresses.
 
+## AI-assisted contributions
+
+AI tools are welcome: Helie itself is written with Claude Code. What matters is that a person stands behind each
+pull request:
+
+- you have read and understood every line you submit, and you have run the checks above yourself;
+- you fill in the pull request template, including the license agreement;
+- you answer questions and follow up on the review yourself.
+
+Pull requests opened in bulk by an automated agent, with no person who reviewed them, are closed without review.
+
 ## Other channels
 
 - Security reports follow [SECURITY.md](SECURITY.md). Never open a public issue for a vulnerability.
