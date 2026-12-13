@@ -7,12 +7,16 @@
 #   FRONT_TS_PORT    port publié sur ton réseau Tailscale (8443)
 #   FRONT_TAILSCALE  on | off
 #   FRONT_ACTIONS    on | off : off remet le front en lecture seule (plus de changement de compte)
+#   FRONT_UPDATE_CHECK on | off : off, le front ne regarde plus sur pypi.org si une nouvelle version d'Helie existe
 #   FRONT_AUTOSTART  on | off : sur macOS, « start » inscrit aussi le front à l'ouverture de ta
 #                    session ; il repart seul après un redémarrage du Mac, jusqu'à « stop » (on)
 # Ce script n'ajoute et ne retire que SA publication Tailscale ; il ne touche jamais aux autres.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 FRONT="${HELIE_DATA:-${ORBITE_DATA:-$HOME/.claude-coord/_front}}"  # ORBITE_DATA : ancien nom, encore lu
+# FRONT est aussi un réglage de l'installeur (on|off) : si l'environnement en avait un, ce dossier ne doit pas partir
+# avec lui vers les programmes que lance le front (l'installeur, quand on ajoute un projet depuis le front).
+export -n FRONT 2>/dev/null || true
 mkdir -p "$FRONT"
 if [ -f "$FRONT/config.env" ]; then
   # shellcheck source=/dev/null
@@ -27,6 +31,7 @@ TS_PORT="${FRONT_TS_PORT:-8443}"
 USE_TS="${FRONT_TAILSCALE:-on}"
 AUTO="${FRONT_AUTOSTART:-on}"
 export FRONT_ACTIONS="${FRONT_ACTIONS:-on}"
+export FRONT_UPDATE_CHECK="${FRONT_UPDATE_CHECK:-on}"
 LABEL="com.claude-coord.front"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 # Priorité normale : en « Background », macOS bride le front et tout ce qu'il lance (claude agents passait

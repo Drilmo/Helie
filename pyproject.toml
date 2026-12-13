@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "helie"
+dynamic = ["version"]
+description = "A coordinator for parallel Claude Code sessions, with a local front to follow and answer them."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Drilmo" }]
+keywords = ["claude", "claude-code", "agents", "coordinator", "sessions"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Natural Language :: English",
+    "Natural Language :: French",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Unix Shell",
+    "Topic :: Software Development",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Drilmo/Helie"
+Changelog = "https://github.com/Drilmo/Helie/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Drilmo/Helie/issues"
+
+[project.scripts]
+helie = "helie.cli:main"
+
+[tool.hatch.version]
+path = "VERSION"
+pattern = "^(?P<version>[0-9][^\\s]*)"
+
+# The wheel holds the helie package, and inside it the Helie folder as the installer reads it (SRC): the installer,
+# the programs, the catalog and the templates. tests/test_package.py checks that every file of HELIE_FILES is here.
+[tool.hatch.build.targets.wheel]
+packages = ["helie"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"VERSION" = "helie/VERSION"
+"install-coordinator.sh" = "helie/install-coordinator.sh"
+"i18n.sh" = "helie/i18n.sh"
+"i18n.py" = "helie/i18n.py"
+"kb" = "helie/kb"
+"front.py" = "helie/front.py"
+"front.sh" = "helie/front.sh"
+"ui.py" = "helie/ui.py"
+"planning.py" = "helie/planning.py"
+"webpush.py" = "helie/webpush.py"
+"customview.py" = "helie/customview.py"
+"memfile.py" = "helie/memfile.py"
+"planmcp.py" = "helie/planmcp.py"
+"accounts.py" = "helie/accounts.py"
+"autoswitch.py" = "helie/autoswitch.py"
+"stats.py" = "helie/stats.py"
+"codestats.py" = "helie/codestats.py"
+"locales" = "helie/locales"
+"templates" = "helie/templates"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/helie",
+    "/templates",
+    "/locales",
+    "/VERSION",
+    "/install-coordinator.sh",
+    "/i18n.sh",
+    "/i18n.py",
+    "/kb",
+    "/front.py",
+    "/front.sh",
+    "/ui.py",
+    "/planning.py",
+    "/webpush.py",
+    "/customview.py",
+    "/memfile.py",
+    "/planmcp.py",
+    "/accounts.py",
+    "/autoswitch.py",
+    "/stats.py",
+    "/codestats.py",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]

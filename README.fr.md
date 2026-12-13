@@ -33,7 +33,8 @@ répondre aux sessions depuis le Mac, ou depuis ton téléphone grâce à Tailsc
 Depuis la racine de ton projet (un dépôt git, ou un dossier dont les sous-dossiers sont des dépôts) :
 
 ```sh
-git clone https://github.com/Drilmo/Helie.git ~/Helie && bash ~/Helie/install-coordinator.sh
+uv tool install helie      # ou : pipx install helie
+helie init
 ```
 
 Avant la première tâche :
@@ -121,7 +122,9 @@ et n'est publié que sur ton réseau Tailscale.
 - **macOS.** Helie est conçu et testé sur macOS : le démarrage automatique passe par launchd.
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, récent (sessions en arrière-plan `claude --bg`),
   connecté à ton compte.
-- **git**, et **Python 3.9 ou plus récent** : celui de macOS suffit, aucun paquet à installer.
+- **git**, et **Python 3.9 ou plus récent** : celui de macOS suffit.
+- **[uv](https://docs.astral.sh/uv/)** ou **[pipx](https://pipx.pypa.io/)**, pour installer la commande `helie`
+  (`brew install uv`).
 - **[GitHub CLI](https://cli.github.com/)** (`gh`), connecté : pour suivre les PR, leur CI, et les fusionner.
 
 Facultatifs :
@@ -135,23 +138,23 @@ Facultatifs :
 
 ## Installation
 
-Clone ce dépôt une fois, puis lance l'installeur depuis le dossier de ton projet :
+Helie est un paquet Python sans dépendance. Installe-le une fois avec uv ou pipx, puis mets-le en place dans chaque
+projet depuis son dossier :
 
 ```sh
-git clone https://github.com/Drilmo/Helie.git ~/Helie
+uv tool install helie                     # ou : pipx install helie
 
 cd ~/Code/mon-projet                      # la racine d'un dépôt git…
-bash ~/Helie/install-coordinator.sh       # agents et workflow dans .claude/ du dépôt (à committer)
+helie init                                # agents et workflow dans .claude/ du dépôt (à committer)
 
 cd ~/Code/mon-produit                     # …ou un dossier dont les sous-dossiers sont des dépôts
-bash ~/Helie/install-coordinator.sh       # projet multi-dépôts : agents dans ~/.claude
+helie init                                # projet multi-dépôts : agents dans ~/.claude
 ```
 
-L'installeur lit les programmes et les modèles d'Helie dans le dossier que tu as cloné : garde-le, et lance
-`~/Helie/install-coordinator.sh` depuis le dossier de ton projet. Le relancer met l'installation à
-jour : les programmes sont remplacés, les fichiers que tu remplis toi-même ne sont jamais touchés, et quand tes
-réglages, tes agents ou ton workflow diffèrent de la nouvelle version, elle est posée à côté (`.new`), pour que tu
-compares. Une fois le front lancé, tu peux aussi y ajouter tes projets.
+`helie init --user` garde les agents et le workflow dans ton dossier Claude personnel. Relancer `helie init` met le
+projet à jour : les programmes sont remplacés, les fichiers que tu remplis toi-même ne sont jamais touchés, et quand
+tes réglages, tes agents ou ton workflow diffèrent de la nouvelle version, elle est posée à côté (`.new`), pour que
+tu compares. Une fois le front lancé, tu peux aussi y ajouter tes projets.
 
 À la fin, il affiche les étapes suivantes. Les principales :
 
@@ -163,6 +166,26 @@ compares. Une fois le front lancé, tu peux aussi y ajouter tes projets.
 5. lancer le coordinateur : `coord/start-coordinator.sh`.
 
 Ouvre ensuite le front : <http://127.0.0.1:8765> sur le Mac, ou l'adresse que donne `coord/front.sh url`.
+
+### Version et mises à jour
+
+| Commande | Effet |
+|---|---|
+| `helie version` | la version installée ; avec `--check`, aussi la dernière parue sur pypi.org |
+| `helie upgrade` | installe la dernière version avec l'outil qui a installé Helie (uv, pipx, Homebrew ou pip), puis la réinstalle dans chaque projet que connaît le front, et recharge le front |
+| `helie refresh` | réinstalle la version actuelle dans chaque projet que connaît le front |
+| `helie front start\|stop\|status\|open` | pilote le front |
+
+Le front affiche la version en bas de son accueil. Une fois par jour, il demande à pypi.org la dernière version
+(rien d'autre n'est envoyé ni lu), et quand une plus récente est parue, il propose un bouton **Mettre à jour** qui
+lance `helie upgrade`. Pour couper cette vérification, ajoute `FRONT_UPDATE_CHECK='off'` à
+`~/.claude-coord/_front/config.env`, puis lance `helie front restart`. Une mise à jour attend les messages en route vers
+une session, chaque projet garde ses réglages, et quand tu avais modifié un fichier que la nouvelle version change
+aussi, elle est posée à côté (`.new`), comme avec `helie init`.
+
+Pour travailler sur Helie lui-même, clone-le et lance son installeur depuis le dossier de ton projet :
+`bash ~/Helie/install-coordinator.sh`. Cette copie se met à jour avec `git pull`, puis en relançant son installeur ;
+le front ne propose pas de mise à jour pour elle.
 
 ### Réglages principaux
 

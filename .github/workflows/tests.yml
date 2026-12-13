@@ -42,3 +42,7 @@ jobs:
         run: for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done
       - name: Run the tests
         run: $PY -m unittest discover -s tests -q
+      - name: Build the package
+        run: pipx run build --outdir dist
+      - name: Check the package
+        run: $PY scripts/check_package.py "dist/helie-$(cat VERSION)-py3-none-any.whl"

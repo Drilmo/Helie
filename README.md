@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.png" width="96" height="96" alt="Helie logo">
+<img src="https://raw.githubusercontent.com/Drilmo/Helie/main/docs/logo.png" width="96" height="96" alt="Helie logo">
 
 # Helie
 
@@ -8,13 +8,13 @@
 
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
-[![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](https://github.com/Drilmo/Helie/blob/main/LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [FAQ](#faq) · [Contributing](CONTRIBUTING.md) · [Français](README.fr.md)
+[Quick start](#quick-start) · [How it works](#how-it-works) · [FAQ](#faq) · [Contributing](https://github.com/Drilmo/Helie/blob/main/CONTRIBUTING.md) · [Français](https://github.com/Drilmo/Helie/blob/main/README.fr.md)
 
-<img src="docs/demo-en.gif" width="100%" alt="Helie on the desktop: the opening, the home page, a project, a child's thread and the statistics">
+<img src="https://raw.githubusercontent.com/Drilmo/Helie/main/docs/demo-en.gif" width="100%" alt="Helie on the desktop: the opening, the home page, a project, a child's thread and the statistics">
 
 </div>
 
@@ -33,7 +33,8 @@ the sessions from your Mac, or from your phone over Tailscale.
 From the root of your project (a git repository, or a folder whose subfolders are repositories):
 
 ```sh
-git clone https://github.com/Drilmo/Helie.git ~/Helie && bash ~/Helie/install-coordinator.sh
+uv tool install helie      # or: pipx install helie
+helie init
 ```
 
 Before the first task:
@@ -68,8 +69,8 @@ open the child's page, answer, and the child goes on. You merge the pull request
 ## Features
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/phone-dark.png">
-  <img src="docs/screenshots/en/phone-light.png" alt="Helie on a phone: the home page, a project and a child's thread">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Drilmo/Helie/main/docs/screenshots/en/phone-dark.png">
+  <img src="https://raw.githubusercontent.com/Drilmo/Helie/main/docs/screenshots/en/phone-light.png" alt="Helie on a phone: the home page, a project and a child's thread">
 </picture>
 
 - **One coordinator per project.** It keeps the plan, splits the work, launches the children, talks to them and
@@ -90,7 +91,7 @@ open the child's page, answer, and the child goes on. You merge the pull request
 <details>
 <summary>Project statistics</summary>
 
-<img src="docs/screenshots/en/desktop-stats.png" alt="A project's statistics: pace, merge delays, quality, repositories">
+<img src="https://raw.githubusercontent.com/Drilmo/Helie/main/docs/screenshots/en/desktop-stats.png" alt="A project's statistics: pace, merge delays, quality, repositories">
 </details>
 
 *The screenshots show invented projects and data.*
@@ -120,7 +121,9 @@ and is published only on your Tailscale network.
 - **macOS.** Helie is designed and tested on macOS: automatic start goes through launchd.
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, recent (background sessions with `claude --bg`),
   signed in to your account.
-- **git**, and **Python 3.9 or newer**: the one that ships with macOS is enough, there is nothing to install.
+- **git**, and **Python 3.9 or newer**: the one that ships with macOS is enough.
+- **[uv](https://docs.astral.sh/uv/)** or **[pipx](https://pipx.pypa.io/)**, to install the `helie` command
+  (`brew install uv`).
 - **[GitHub CLI](https://cli.github.com/)** (`gh`), signed in: to follow PRs and their CI, and to merge them.
 
 Optional:
@@ -134,23 +137,23 @@ Optional:
 
 ## Installation
 
-Clone this repository once, then run the installer from your project's folder:
+Helie is a Python package with no dependency. Install it once with uv or pipx, then set it up in each project from
+its folder:
 
 ```sh
-git clone https://github.com/Drilmo/Helie.git ~/Helie
+uv tool install helie                     # or: pipx install helie
 
 cd ~/Code/my-project                      # the root of a git repository…
-bash ~/Helie/install-coordinator.sh       # agents and workflow in the repository's .claude/ (to commit)
+helie init                                # agents and workflow in the repository's .claude/ (to commit)
 
 cd ~/Code/my-product                      # …or a folder whose subfolders are repositories
-bash ~/Helie/install-coordinator.sh       # multi-repository project: agents in ~/.claude
+helie init                                # multi-repository project: agents in ~/.claude
 ```
 
-The installer reads Helie's programs and templates from the folder you cloned: keep it, and run
-`~/Helie/install-coordinator.sh` from your project's folder. Running it again updates the installation: the
-programs are replaced, the files you fill in yourself are never touched, and when your settings, agents or workflow
-differ from the new version, it is written next to them (`.new`) so that you can compare. Once the front runs, you
-can also add projects from it.
+`helie init --user` keeps the agents and the workflow in your personal Claude folder. Running `helie init` again
+updates the project: the programs are replaced, the files you fill in yourself are never touched, and when your
+settings, agents or workflow differ from the new version, it is written next to them (`.new`) so that you can
+compare. Once the front runs, you can also add projects from it.
 
 At the end, it lists the next steps. The main ones:
 
@@ -162,6 +165,26 @@ At the end, it lists the next steps. The main ones:
 5. start the coordinator: `coord/start-coordinator.sh`.
 
 Then open the front: <http://127.0.0.1:8765> on the Mac, or the address given by `coord/front.sh url`.
+
+### Version and updates
+
+| Command | Effect |
+|---|---|
+| `helie version` | the installed version; with `--check`, also the latest one on pypi.org |
+| `helie upgrade` | installs the latest version with the tool that installed Helie (uv, pipx, Homebrew or pip), then installs it again in every project the front knows, and reloads the front |
+| `helie refresh` | installs the current version again in every project the front knows |
+| `helie front start\|stop\|status\|open` | drives the front |
+
+The front shows the version at the bottom of its home page. Once a day it asks pypi.org for the latest version
+(nothing else is sent or read), and when a newer one is out, it offers an **Update** button that runs
+`helie upgrade`. To turn the check off, add `FRONT_UPDATE_CHECK='off'` to `~/.claude-coord/_front/config.env`, then
+run `helie front restart`. An upgrade waits for the messages on their way to a session, each project keeps its own
+settings, and when you had changed a file that the new version changes too, the new version is written next to it
+(`.new`), as with `helie init`.
+
+To work on Helie itself, clone it and run its installer from your project's folder:
+`bash ~/Helie/install-coordinator.sh`. That copy is updated with `git pull`, then by running its installer again; the
+front offers no update for it.
 
 ### Main settings
 
@@ -200,7 +223,7 @@ both remove their start-up registration.
 
 The front listens on `127.0.0.1` and is published only on your Tailscale network, never on the Internet. Only the
 Mac's owner can act: the other members of the network can only read. Every form carries a token specific to the
-installation. Details, and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+installation. Details, and how to report a vulnerability: [SECURITY.md](https://github.com/Drilmo/Helie/blob/main/SECURITY.md).
 
 Claude Code sessions edit code and run commands. Read `coord/child-settings.json`, the list of what children may
 do without asking you, before you start a project.
@@ -209,7 +232,7 @@ do without asking you, before you start a project.
 
 **Does it work on Linux or Windows?**
 Not yet: automatic start goes through launchd, and dictation uses a Mac tool. Linux support would be welcome, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/Drilmo/Helie/blob/main/CONTRIBUTING.md).
 
 **Does it use more tokens than Claude Code alone?**
 The supervisor and the front call no model. The coordinator and each child are ordinary Claude Code sessions and use
@@ -234,7 +257,7 @@ icon.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](https://github.com/Drilmo/Helie/blob/main/CONTRIBUTING.md) explains how the code is
 organized and what to check before a pull request. Issues labelled
 [good first issue](https://github.com/Drilmo/Helie/labels/good%20first%20issue) are a good place to start.
 
@@ -257,7 +280,7 @@ organized and what to check before a pull request. Issues labelled
 
 Copyright (C) 2026 Drilmo.
 
-Helie is free software, released under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). You
+Helie is free software, released under the [GNU Affero General Public License, version 3](https://github.com/Drilmo/Helie/blob/main/LICENSE) (AGPL-3.0). You
 can use it, study it, modify it and share it. If you distribute a modified version, or let people use one over a
 network, you must publish its source code under the same license.
 

@@ -1,0 +1,98 @@
+name: release
+
+# A tag vX.Y.Z publishes Helie X.Y.Z on PyPI, then creates its GitHub release. PyPI trusts this workflow (trusted
+# publishing): no token is stored in the repository. The tag must be the version of VERSION, and CHANGELOG.md must
+# have its section.
+#
+# Four jobs, each with only the rights it needs: the checks and the build read the repository; only `publish` may
+# ask PyPI for a publishing token, and it runs nothing but the official action, pinned to a commit; only `release`
+# may write to the repository. Run again after a failure, publish skips the files already on PyPI.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The tag is the version, and the changelog has its section
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+          grep -q "^## \[$(cat VERSION)\]" CHANGELOG.md
+      - name: Set a git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - name: Check the translations
+        run: /usr/bin/python3 scripts/i18n_check.py --strict
+      - name: Check the shell syntax
+        run: for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done
+      - name: Run the tests
+        run: /usr/bin/python3 -m unittest discover -s tests -q
+
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the package
+        run: pipx run build --outdir dist
+      - name: Check the package
+        run: python3 scripts/check_package.py "dist/helie-$(cat VERSION)-py3-none-any.whl"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/helie/
+    permissions:
+      id-token: write   # trusted publishing on PyPI
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Publish on PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the GitHub release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "The release $GITHUB_REF_NAME already exists."
+            exit 0
+          fi
+          awk -v v="$(cat VERSION)" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^(## \[|\[[^]]+\]: )/ {exit} on {print}' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Helie $(cat VERSION)" --notes-file notes.md --verify-tag

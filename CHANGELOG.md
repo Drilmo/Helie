@@ -7,13 +7,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- Helie is a package on PyPI: `uv tool install helie` (or `pipx install helie`), then `helie init` in a project's
+  folder. No clone needed any more. Coming from 0.1.0 (a clone): `uv tool install helie`, then `helie refresh`
+  installs the package's version in every project the front knows.
+- The `helie` command: `init`, `version` (`--check` asks pypi.org for the latest version), `upgrade`, `refresh` and
+  `front`. `helie upgrade` installs the new version with the tool that installed Helie (uv, pipx, Homebrew or pip),
+  installs it again in every project the front knows, each with its own settings, and reloads the front.
+- The front shows Helie's version at the bottom of its home page. Once a day it asks pypi.org for the latest one
+  (`FRONT_UPDATE_CHECK='off'` turns this off), and offers an Update button when a newer version is out.
+
 ### Changed
 
-- The installer no longer carries copies of the programs: it reads the files it installs from the Helie folder.
-  It went from 29,000 lines to about 1,100, and each program or template is edited once, in its own file. The files
-  written into each project (the `coord/` scripts, the agents and the workflow) are now in `templates/`.
-  The installer no longer runs on its own: keep the Helie folder whole, and run `~/Helie/install-coordinator.sh`
-  from your project's folder.
+- The installer no longer carries copies of the programs: it reads the files it installs from the Helie folder (the
+  package, or a clone). It went from 29,000 lines to about 1,100, and each program or template is edited once, in its
+  own file. The files written into each project (the `coord/` scripts, the agents and the workflow) are now in
+  `templates/`.
+
+### Fixed
+
+- After an update, the installer reloads only the front of its own installation: a front of another home folder
+  answering on the same port is left alone.
+- The front no longer passes its data folder to the programs it runs under the name `FRONT`, the installer's on/off
+  setting.
+- Running the installer again keeps the project's permission mode, including the one without safeguards chosen from
+  the front, instead of proposing `auto` in a `coord/config.env.new`.
+
+### Security
+
+- Sessions may not run `helie` (a deny rule, added to existing projects at the next installation): upgrading Helie
+  and driving the front stay yours.
 
 ## [0.1.0] - 2026-12-13
 
@@ -31,4 +57,5 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.2.0]: https://github.com/Drilmo/Helie/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Drilmo/Helie/releases/tag/v0.1.0

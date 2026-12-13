@@ -6,3 +6,4 @@ config.env
 *.log
 # Local Claude Code settings and skills installed for yourself: never published
 .claude/
+dist/

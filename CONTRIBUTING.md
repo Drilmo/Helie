@@ -19,6 +19,8 @@ Linux would be welcome. Help wanted: if you want to try, open an issue first so 
 
 | File | Role |
 |---|---|
+| `helie/` | the `helie` command (`init`, `version`, `upgrade`, `refresh`, `front`) and the package's entry point |
+| `pyproject.toml`, `VERSION` | the PyPI package, and its version (the only place where it is written) |
 | `install-coordinator.sh` | the installer: it puts the programs below and the files of `templates/` in place |
 | `front.py`, `ui.py` | the front's server and its pages (HTML rendered on the server, no framework) |
 | `front.sh` | start, stop and Tailscale publication of the front |
@@ -29,7 +31,7 @@ Linux would be welcome. Help wanted: if you want to try, open an issue first so 
 | `webpush.py` | notifications (Web Push, RFC 8291 and 8292) |
 | `i18n.py`, `i18n.sh`, `locales/` | the language of every text shown to users ([docs/i18n.md](docs/i18n.md)) |
 | `templates/` | what the installer writes into each project: the `coord/` scripts, the agents and the workflow |
-| `scripts/` | development tools: the translation check and merge |
+| `scripts/` | development tools: the translation check and merge, the package check |
 | `tests/` | the tests (standard library `unittest`) |
 
 Many internal comments are still in French. Translating them to English is welcome, one file per pull request.
@@ -85,7 +87,38 @@ for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -
 The last one catches shell syntax errors in the installer and in the scripts. `bash -n` checks only the first file
 it is given, hence the loop.
 
-Test on Python 3.9, the one that ships with macOS, and on a recent Python too when you can. CI runs both.
+Test on Python 3.9, the one that ships with macOS, and on a recent Python too when you can. CI runs both. CI also
+builds the package and checks it (`scripts/check_package.py`): every file the installer reads must be in it.
+
+## The package and releases
+
+The package `helie` on PyPI holds the `helie` command and, inside it, the Helie folder as the installer reads it: the
+wheel maps the files of this repository under `helie/` (`[tool.hatch.build.targets.wheel.force-include]` in
+`pyproject.toml`). A file added to `HELIE_FILES` is added there too; `tests/test_package.py` checks it.
+
+To try the package:
+
+```sh
+uv build                                       # dist/helie-X.Y.Z.tar.gz and dist/helie-X.Y.Z-py3-none-any.whl
+python3 scripts/check_package.py "dist/helie-$(cat VERSION)-py3-none-any.whl"
+```
+
+To install it, follow the rules of [Testing the installer safely](#testing-the-installer-safely): a temporary
+`HOME`, and `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` (or `PIPX_HOME` and `PIPX_BIN_DIR`) inside it.
+
+A release, by the maintainer:
+
+1. write the version in `VERSION`; in `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - date` and add its
+   link at the bottom (`[X.Y.Z]: https://github.com/Drilmo/Helie/releases/tag/vX.Y.Z`);
+2. merge, then push the tag `vX.Y.Z`;
+3. `.github/workflows/release.yml` runs the checks, builds the package, publishes it on PyPI and creates the GitHub
+   release with the notes of the changelog. If a job fails, run the workflow again: what is already published stays.
+
+PyPI trusts the workflow (trusted publishing): no token is stored. This is set once, on pypi.org, by the owner of
+the `helie` project: publisher GitHub, owner `Drilmo`, repository `Helie`, workflow `release.yml`, environment `pypi`.
+The repository has an environment named `pypi` (Settings, Environments).
+
+Installed Helies see the new version within a day, in the front and with `helie version --check`.
 
 ## Testing the installer safely
 

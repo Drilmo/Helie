@@ -45,6 +45,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import i18n  # noqa: E402,F401
@@ -5917,6 +5918,185 @@ def note_viewport(raw):
         pass
 
 
+# ---------------------------------------------------------------------------
+# Version d'Helie et mise à jour
+# ---------------------------------------------------------------------------
+# La commande helie (installée par uv, pipx, Homebrew ou pip) écrit install.json : sa version, comment elle a été
+# installée, et comment la relancer. Une fois par jour, le front lit sur pypi.org la dernière version publiée (rien
+# d'autre n'est envoyé ni lu ; FRONT_UPDATE_CHECK=off dans config.env l'arrête). Le bouton « Mettre à jour » lance
+# « helie upgrade » à part : le paquet, puis chaque projet, puis le front, qui redémarre avec sa nouvelle version.
+UPDATE_CHECK = os.environ.get("FRONT_UPDATE_CHECK", "on") != "off"
+UPDATE_EVERY = 86400  # secondes entre deux lectures de la dernière version
+PYPI_JSON = os.environ.get("HELIE_PYPI_JSON") or "https://pypi.org/pypi/helie/json"
+PACKAGED = ("uv", "pipx", "brew", "pip")
+UPGRADE_MAX = 1800  # secondes : une mise à jour plus longue est tenue pour terminée
+_UPGRADE = {}  # la mise à jour lancée par ce front : {"proc": Popen, "started": heure}
+TOOL_VARS = ("UV_TOOL_DIR", "UV_TOOL_BIN_DIR", "PIPX_HOME", "PIPX_BIN_DIR")  # où uv et pipx rangent Helie (install.json)
+_DEV = {}  # dossier des programmes -> (heure, commit) : le mode développeur, relu au plus toutes les minutes
+
+
+def version_key(text):
+    """« 0.10.2 » -> (0, 10, 2, 1) ; une préversion (« 0.3.0rc1 ») passe avant sa version, une version corrective
+    (« 0.3.0.post1 », « 0.3.0.1 ») après. None si illisible."""
+    m = re.match(r"^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(\S*)\s*$", text or "")
+    if not m:
+        return None
+    rest = m.group(4)
+    kind = 1 if not rest else 2 if re.match(r"^[.-]?(post|\d)", rest) else 0
+    return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), kind
+
+
+def helie_version():
+    try:
+        with open(os.path.join(BIN, "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def dev_commit():
+    """Le dossier des programmes est un clone git (le mode développeur) : son commit court ; sinon None."""
+    real = os.path.realpath(BIN)
+    if not os.path.exists(os.path.join(real, ".git")):
+        return None
+    at, commit = _DEV.get(real, (0, None))
+    if time.time() - at > 60:
+        try:
+            r = subprocess.run(["git", "-C", real, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+            commit = r.stdout.strip() or "?"
+        except (OSError, subprocess.SubprocessError):
+            commit = "?"
+        _DEV[real] = (time.time(), commit)
+    return commit
+
+
+def helie_install():
+    data = read_json(os.path.join(FRONT, "install.json"))
+    return data if isinstance(data, dict) else {}
+
+
+def upgrade_running():
+    """Vrai pendant une mise à jour ; au-delà de UPGRADE_MAX, elle est tenue pour terminée (un outil bloqué ne garde
+    pas le bouton caché pour toujours)."""
+    proc = _UPGRADE.get("proc")
+    if proc is not None and proc.poll() is None:
+        return time.time() - _UPGRADE.get("started", 0) <= UPGRADE_MAX
+    st = read_json(os.path.join(FRONT, "upgrade.json")) or {}
+    pid = st.get("pid") if isinstance(st, dict) else None
+    if not isinstance(pid, int) or (proc is not None and proc.pid == pid) or time.time() - (st.get("started") or 0) > UPGRADE_MAX:
+        return False
+    try:  # lancée par le front d'avant le redémarrage : elle ne lui appartient plus, on regarde si elle vit encore
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def upgrade_failed():
+    """Le journal de la dernière mise à jour si elle a échoué (« helie-exit N » en dernière ligne, N différent de 0),
+    et si Helie n'a pas été réinstallé depuis (helie init, refresh ou upgrade, lancés dans un terminal)."""
+    log = os.path.join(FRONT, "upgrade.log")
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            last = (f.read().strip().splitlines() or [""])[-1]
+        if (helie_install().get("at") or 0) > int(os.path.getmtime(log)):
+            return None
+    except (OSError, TypeError):
+        return None
+    m = re.match(r"^helie-exit (\d+)$", last)
+    return short_path(log) if m and m.group(1) != "0" else None
+
+
+def helie_info():
+    """Ce que montre le bloc Version de l'accueil."""
+    inst, commit = helie_install(), dev_commit()
+    info = {"version": helie_version() or inst.get("version"), "commit": commit}
+    if commit:
+        info["channel"] = "git"
+    elif inst.get("channel") in PACKAGED and inst.get("command"):
+        info["channel"] = inst["channel"]
+        st = read_json(os.path.join(FRONT, "update.json")) or {}
+        latest = st.get("latest") if isinstance(st, dict) else None
+        if latest and version_key(latest) and version_key(info["version"]) and version_key(latest) > version_key(info["version"]):
+            info["latest"] = latest
+        # « à jour » seulement si la dernière lecture de pypi.org a réussi
+        info["checked"] = bool(isinstance(st, dict) and st.get("checked") and (st.get("failed") or 0) < st["checked"])
+        info["running"] = upgrade_running()
+        info["failed"] = upgrade_failed()
+    else:
+        info["channel"] = "clone"
+    return info
+
+
+def check_update():
+    """La dernière version publiée sur pypi.org, relue au plus une fois par jour, pour un Helie installé par un
+    gestionnaire de paquets ; gardée dans update.json. Renvoie vrai si elle a été relue."""
+    if not UPDATE_CHECK or dev_commit() or helie_install().get("channel") not in PACKAGED:
+        return False
+    path = os.path.join(FRONT, "update.json")
+    st = read_json(path)
+    st = st if isinstance(st, dict) else {}
+    if time.time() - (st.get("checked") or 0) <= UPDATE_EVERY:
+        return False
+    if time.time() - (st.get("failed") or 0) < 3000:
+        return False  # pypi.org n'a pas répondu il y a peu : on réessaie dans une heure
+    try:
+        with urllib.request.urlopen(PYPI_JSON, timeout=10) as r:
+            latest = json.loads(r.read().decode("utf-8")).get("info", {}).get("version")
+    except (OSError, ValueError, AttributeError):
+        latest = None
+    if version_key(latest):
+        st = {"checked": int(time.time()), "latest": latest}
+    else:  # rien de lu : on le note, sans prétendre que Helie est à jour
+        st["failed"] = int(time.time())
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def update_checker():
+    while True:
+        try:
+            check_update()
+        except Exception:
+            pass
+        time.sleep(3600)
+
+
+def start_upgrade():
+    """Lance « helie upgrade » à part, son journal dans upgrade.log. Renvoie (lancée, raison si non)."""
+    inst = helie_install()
+    if dev_commit() or inst.get("channel") not in PACKAGED or not isinstance(inst.get("command"), list):
+        return False, _("This Helie was not installed by a package manager: update it from its folder.")
+    if upgrade_running():
+        return False, _("An update is already running.")
+    for _slug, coord in projects():
+        if any(r["state"] in ("delivering", "sending") for rows in outbox(coord).values() for r in rows):
+            return False, _("A message is on its way to a session: try again in a moment.")
+    log = os.path.join(FRONT, "upgrade.log")
+    env = tool_env()
+    saved = inst.get("env") if isinstance(inst.get("env"), dict) else {}
+    env.update({k: v for k, v in saved.items() if k in TOOL_VARS and isinstance(v, str) and v})
+    try:
+        with open(log, "w", encoding="utf-8") as out:
+            # La dernière ligne du journal dit comment elle s'est terminée : le front qui la lira après son redémarrage
+            # n'est plus celui qui l'a lancée.
+            proc = subprocess.Popen(["/bin/sh", "-c", '"$@"; echo "helie-exit $?"', "sh"] + [str(x) for x in inst["command"]] + ["upgrade"],
+                                    cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+    except OSError as exc:
+        return False, _("The update could not start: %s") % exc
+    _UPGRADE.update({"proc": proc, "started": time.time()})
+    threading.Thread(target=proc.wait, daemon=True).start()
+    try:
+        with open(os.path.join(FRONT, "upgrade.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": proc.pid, "started": int(time.time())}, f)
+    except OSError:
+        pass
+    return True, ""
+
+
 def index_page(can_act=False, query=""):
     roots = project_roots()
     rows = []
@@ -5931,7 +6111,7 @@ def index_page(can_act=False, query=""):
     rows.sort(key=lambda r: (r["quiet"] is None, r["quiet"] or 0, r["slug"].lower()))
     return ui.index(accounts(), rows, can_act, banners(), global_info(), token=TOKEN if can_act else "",
                     notify=notify_state() if can_act else None, query=query, stats_line=stats_summary(rows),
-                    launch=launch_summary(rows), auto=autoswitch_info())
+                    launch=launch_summary(rows), auto=autoswitch_info(), helie=helie_info())
 
 
 def stats_period(path):
@@ -6434,7 +6614,7 @@ class Handler(BaseHTTPRequestHandler):
                 or act_route or trust_route) and path not in ("/projets/nouveau", "/projets/dossier", "/projets/depots", "/projets/depot-neuf") and path not in ("/switch", "/accounts/add-current", "/accounts/login/start",
                                            "/accounts/login/code", "/accounts/login/cancel", "/accounts/remove", "/accounts/rename",
                                            "/notifications", "/notifications/abonnement", "/dicter", "/diag", "/marge/seuil", "/comptes/auto",
-                                           "/langue") and not re.match(r"^/p/[A-Za-z0-9._-]+/supprimer$", path):
+                                           "/langue", "/helie/mise-a-jour") and not re.match(r"^/p/[A-Za-z0-9._-]+/supprimer$", path):
             return self.missing()
         if not self.may_act():
             return self.refuse(_("This action is reserved for this Mac and your Tailscale user."))
@@ -6550,6 +6730,11 @@ class Handler(BaseHTTPRequestHandler):
             _AUTO_NOTE.update({"t": time.time(), "note": note, "error": error, "title": title, "kind": kind})
             return self.redirect("/comptes/auto")
 
+        if path == "/helie/mise-a-jour":
+            ok, why = start_upgrade()
+            if not ok:
+                return self.refuse(why)
+            return self.redirect("/#helie")
         if path == "/langue":
             # La langue d'Helie : écrite dans le fichier « lang », que relisent le front, le suivi et les scripts. On revient
             # à la page d'où l'on vient (une adresse de ce site seulement).
@@ -7517,6 +7702,7 @@ def main():
     threading.Thread(target=connectors_worker, daemon=True).start()
     box_recover()
     threading.Thread(target=outbox_worker, daemon=True).start()
+    threading.Thread(target=update_checker, daemon=True).start()
     threading.Thread(target=schedule_worker, daemon=True).start()
     threading.Thread(target=events_worker, daemon=True).start()
     threading.Thread(target=notify_worker, daemon=True).start()

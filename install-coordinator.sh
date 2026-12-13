@@ -96,7 +96,7 @@ while [ -L "$helie_self" ]; do
 done
 SRC="$(CDPATH= cd -- "$(dirname -- "$helie_self")" >/dev/null && pwd -P)"
 HELIE_FILES=(
-  i18n.sh i18n.py locales/fr.json kb front.py ui.py planning.py webpush.py customview.py memfile.py planmcp.py
+  VERSION i18n.sh i18n.py locales/fr.json kb front.py ui.py planning.py webpush.py customview.py memfile.py planmcp.py
   accounts.py autoswitch.py stats.py codestats.py front.sh
   templates/agents/coordinator.md templates/agents/child-lead.md templates/agents/planner-reviewer.md
   templates/agents/editor.md templates/agents/scout.md templates/workflows/ship-task.js
@@ -110,7 +110,7 @@ HELIE_FILES=(
   templates/coord/set-mode.sh templates/coord/child-log.sh
 )
 if [ ! -f "$SRC/i18n.sh" ]; then
-  printf 'Helie: the files of the Helie folder are missing next to this script (%s).\nKeep the Helie folder whole, and run its installer from your project'"'"'s folder: bash ~/Helie/install-coordinator.sh\n' "$SRC" >&2
+  printf 'Helie: the files of the Helie folder are missing next to this script (%s).\nInstall Helie with uv tool install helie (or pipx install helie), then run helie init in your project'"'"'s folder.\n' "$SRC" >&2
   exit 1
 fi
 
@@ -142,7 +142,7 @@ __PY__
 i18n_tsv
 for helie_file in "${HELIE_FILES[@]}"; do
   if [ ! -f "$SRC/$helie_file" ]; then
-    t "%s is missing next to the installer, in %s. Keep the Helie folder whole, and run its installer from your project's folder: bash ~/Helie/install-coordinator.sh" "$helie_file" "$SRC" >&2
+    t "%s is missing next to the installer, in %s. Install Helie with uv tool install helie (or pipx install helie), then run helie init in your project's folder." "$helie_file" "$SRC" >&2
     exit 1
   fi
 done
@@ -291,10 +291,16 @@ case "$AUTO_CLEAN" in
   on|off) ;;
   *) t "AUTO_CLEAN must be on or off." >&2; exit 1 ;;
 esac
-PERM_MODE="${PERMISSION_MODE:-auto}"
+# Sans PERMISSION_MODE, un projet déjà installé garde son mode (coord/config.env), y compris « sans garde-fous »
+# choisi depuis le front ou coord/set-mode.sh ; à l'installation, seuls auto et acceptEdits se donnent.
+PERM_PREV="$(prev CHILD_PERMISSION_MODE)"
+PERM_MODE="${PERMISSION_MODE:-${PERM_PREV:-auto}}"
 case "$PERM_MODE" in
   auto) COORD_PERM_MODE=auto ;;
   acceptEdits) COORD_PERM_MODE=default ;;
+  bypassPermissions)
+    if [ "$PERM_PREV" != "bypassPermissions" ]; then t "PERMISSION_MODE must be auto or acceptEdits." >&2; exit 1; fi
+    COORD_PERM_MODE=bypassPermissions ;;
   *) t "PERMISSION_MODE must be auto or acceptEdits." >&2; exit 1 ;;
 esac
 case "$MAX_CHILDREN" in
@@ -626,7 +632,8 @@ FRONT_DENY="Read(/$FRONT_DIR/**)
 Edit(/$FRONT_DIR/**)
 Bash(*$FRONT_DIR*)
 Bash(*127.0.0.1:$FRONT_PORT_NOW*)
-Bash(*localhost:$FRONT_PORT_NOW*)"
+Bash(*localhost:$FRONT_PORT_NOW*)
+Bash(helie *)"
 DENY_RULES="$DENY_RULES
 $FRONT_DENY"
 
@@ -771,6 +778,7 @@ mkdir -p "$FRONT_BIN_DIR/locales"
 tool "$FRONT_BIN_DIR/i18n.py" < "$SRC/i18n.py"
 
 tool "$FRONT_BIN_DIR/locales/fr.json" < "$SRC/locales/fr.json"
+tool "$FRONT_BIN_DIR/VERSION" < "$SRC/VERSION"
 
 # --------------------------------------------------------------------------
 # Base de connaissances : recherche locale (équivalent du RAG des projets)
@@ -834,6 +842,7 @@ chmod +x "$FRONT_SH"
   printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this Mac only")"
   printf "FRONT_AUTOSTART='on'    # %s\n" "$(t "on: once started, the front restarts by itself when you log in")"
   printf "FRONT_ACTIONS='on'      # %s\n" "$(t "off: read-only, the front no longer offers to switch account")"
+  printf "FRONT_UPDATE_CHECK='on' # %s\n" "$(t "off: the front no longer looks on pypi.org for a new version of Helie")"
 } | keep "$FRONT_DIR/config.env"
 
 # Inscrit ce projet dans la liste du front (une ligne : nom, dossier de coordination, dossier du projet).
@@ -868,8 +877,17 @@ t "front: project registered under the name %s" "$FRONT_NAME"
 if [ "$PROJECT_MODE" = "single" ] && [ -d .git/info ]; then
   grep -qxF 'coord/' .git/info/exclude 2>/dev/null || printf 'coord/\n' >> .git/info/exclude
 fi
-# Si le front tourne déjà et que son programme vient de changer, on le recharge.
-if [ "${FRONT_CHANGED:-0}" = "1" ] && curl -s -m 2 -D - -o /dev/null "http://127.0.0.1:$(. "$FRONT_DIR/config.env" 2>/dev/null; echo "${FRONT_PORT:-8765}")/healthz" 2>/dev/null | grep -qi '^x-coord-front'; then
+# Si le front de cette installation tourne et que son programme vient de changer, on le recharge. « De cette
+# installation » : son fichier pid, dans FRONT_DIR, désigne un processus vivant. Un autre front qui répondrait sur le
+# même port (celui d'un autre HOME, sur le même Mac) n'est pas le nôtre : on n'y touche pas.
+front_here() {
+  local pid
+  pid="$(cat "$FRONT_DIR/front.pid" 2>/dev/null)" || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  curl -s -m 2 -D - -o /dev/null "http://127.0.0.1:$(. "$FRONT_DIR/config.env" 2>/dev/null; echo "${FRONT_PORT:-8765}")/healthz" 2>/dev/null | grep -qi '^x-coord-front'
+}
+if [ "${FRONT_CHANGED:-0}" = "1" ] && front_here; then
   RELOAD_OUT="$("$FRONT_SH" restart 2>&1)" || true
   t "front: reloaded with its new version"
   # i18n-ok : motifs lus dans la sortie de front.sh, dans les deux langues

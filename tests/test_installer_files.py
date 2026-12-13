@@ -68,12 +68,12 @@ class InstallerFiles(unittest.TestCase):
             r = subprocess.run(["bash", os.path.join(alone, "install-coordinator.sh")], cwd=tmp, env=env,
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
-            self.assertIn("run its installer from your project's folder: bash ~/Helie/install-coordinator.sh", r.stderr)
+            self.assertIn("then run helie init in your project's folder.", r.stderr)
             shutil.copy(os.path.join(ROOT, "i18n.sh"), alone)
             r = subprocess.run(["bash", os.path.join(alone, "install-coordinator.sh")], cwd=tmp, env=env,
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
-            self.assertIn("i18n.py is missing next to the installer", r.stderr)
+            self.assertIn("VERSION is missing next to the installer", r.stderr)
             self.assertEqual(os.listdir(home), [])
         finally:
             shutil.rmtree(tmp)
@@ -143,6 +143,86 @@ class InstallerFiles(unittest.TestCase):
                     with open(path, "rb") as a, open(os.path.join(projects[1], "coord", name), "rb") as b:
                         self.assertEqual(a.read(), b.read(), name)
             self.assertFalse(os.path.exists(os.path.join(tmp, "calls.log")))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_only_the_front_of_this_installation_is_reloaded(self):
+        # After an update of the front's programs, the installer reloads the front only if its own pid file (in the
+        # data folder of this installation) names a live process: a front of another HOME on the same port is left
+        # alone. Stand-ins for every outside program; curl only notes that it was called.
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-reload-"))
+        try:
+            home, shims, project = os.path.join(tmp, "home"), os.path.join(tmp, "shims"), os.path.join(tmp, "project")
+            for d in (home, shims, project):
+                os.makedirs(d)
+            log = os.path.join(tmp, "calls.log")
+            for name in OUTSIDE:
+                with open(os.path.join(shims, name), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\necho \"%s $*\" >> \"%s\"\nexit 1\n" % (name, log))
+                os.chmod(os.path.join(shims, name), 0o755)
+            data = os.path.join(home, ".claude-coord", "_front")
+            env = {"HOME": home, "PATH": shims + ":/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+                   "HELIE_LANG": "en", "HELIE_DATA": data, "FRONT": "off", "AUTOSTART": "off", "FRONT_PORT": "18765",
+                   "GIT_AUTHOR_NAME": "test", "GIT_COMMITTER_NAME": "test",
+                   "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+            for cmd in (["git", "init", "-q"], ["git", "commit", "-q", "--allow-empty", "-m", "test"]):
+                subprocess.run(cmd, cwd=project, env=env, check=True)
+            front_py = os.path.join(home, ".claude-coord", "_bin", "front.py")
+            for pid in (None, None, os.getpid()):
+                if os.path.exists(front_py):
+                    with open(front_py, "a", encoding="utf-8") as f:
+                        f.write("# older\n")  # the next run updates it: the front's programs changed
+                pidfile = os.path.join(data, "front.pid")
+                if pid:
+                    with open(pidfile, "w", encoding="utf-8") as f:
+                        f.write("%d\n" % pid)
+                r = subprocess.run(["bash", INSTALLER], cwd=project, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(log, encoding="utf-8") as f:
+                calls = f.read().splitlines()
+            self.assertEqual(len(calls), 1, calls)  # only the third run, whose pid file names a live process
+            self.assertTrue(calls[0].startswith("curl "), calls)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_a_project_keeps_its_permission_mode(self):
+        # The mode chosen from the front (bypassPermissions included) stays when the installer runs again without
+        # PERMISSION_MODE, as helie refresh does; a new installation may not ask for bypassPermissions.
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-mode-"))
+        try:
+            home, shims, project = os.path.join(tmp, "home"), os.path.join(tmp, "shims"), os.path.join(tmp, "project")
+            for d in (home, shims, project):
+                os.makedirs(d)
+            for name in OUTSIDE:
+                with open(os.path.join(shims, name), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\nexit 1\n")
+                os.chmod(os.path.join(shims, name), 0o755)
+            env = {"HOME": home, "PATH": shims + ":/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+                   "HELIE_LANG": "en", "HELIE_DATA": os.path.join(home, ".claude-coord", "_front"), "FRONT": "off",
+                   "AUTOSTART": "off", "FRONT_PORT": "18765", "GIT_AUTHOR_NAME": "test", "GIT_COMMITTER_NAME": "test",
+                   "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+            for cmd in (["git", "init", "-q"], ["git", "commit", "-q", "--allow-empty", "-m", "test"]):
+                subprocess.run(cmd, cwd=project, env=env, check=True)
+            r = subprocess.run(["bash", INSTALLER], cwd=project, env=dict(env, PERMISSION_MODE="bypassPermissions"),
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("PERMISSION_MODE must be auto or acceptEdits.", r.stderr)
+            r = subprocess.run(["bash", INSTALLER], cwd=project, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            config = os.path.join(project, "coord", "config.env")
+            with open(config, encoding="utf-8") as f:
+                text = f.read()
+            for key, old, new in (("CHILD_PERMISSION_MODE", "auto", "bypassPermissions"),
+                                  ("COORD_PERMISSION_MODE", "auto", "bypassPermissions")):  # as coord/set-mode.sh does
+                text = text.replace("%s='%s'" % (key, old), "%s='%s'" % (key, new))
+            with open(config, "w", encoding="utf-8") as f:
+                f.write(text)
+            r = subprocess.run(["bash", INSTALLER], cwd=project, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Permission mode: bypassPermissions", r.stdout)
+            self.assertFalse(os.path.exists(config + ".new"))
+            with open(config, encoding="utf-8") as f:
+                self.assertIn("CHILD_PERMISSION_MODE='bypassPermissions'", f.read())
         finally:
             shutil.rmtree(tmp)
 

@@ -423,6 +423,7 @@ details[open]>summary .va-signe{transform:rotate(180deg)}
 .panneau .pct{font-weight:600;color:var(--texte);font-variant-numeric:tabular-nums}
 .panneau .pct.c-rouge{color:var(--rouge)}.panneau .pct.c-ambre{color:var(--ambre)}
 .compte-relogin{padding:0 var(--e4) var(--e4) calc(var(--e4) + 20px + var(--e3))}
+.helie-action{padding:0 var(--e4) var(--e4) calc(var(--e4) + 20px + var(--e3))}
 .relogin-note{font-size:15px;line-height:20px;color:var(--texte-3)}
 /* Les autres pages, au langage de l'accueil : un titre de section avec son lien à droite, des panneaux de texte, des
    annonces sans filet coudé, des rangées qui s'ouvrent par leur titre, des actions posées comme des rangées. */
@@ -3288,7 +3289,8 @@ def project_row(p, words):
                ic("droite", "va-signe"), last, '<span class="etiquettes">%s</span>' % chips if chips else "")), match
 
 
-def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None, query="", stats_line="", launch=None, auto=None):
+def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None, query="", stats_line="", launch=None, auto=None,
+          helie=None):
     """acc : liste des comptes ; projects : [{slug, mode, data, age}] ; banners : [(genre, titre, détail)], en HTML.
     Trois blocs, chacun dans un panneau : ce qui t'attend (en tête, bordé d'ambre), les projets, les comptes."""
     now = now or time.time()
@@ -3391,10 +3393,14 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
                    '<span class="ligne-age">%s</span>%s</a></li></ul></section>'
                    % (_("Notifications"), ic("cloche", "c-calme"), _("On your phone"), state, ic("droite", "va-signe")))
         out.append(language_block(token))
-    # Pendant une bascule de compte, la page se relit toutes les deux secondes : on voit la fin arriver.
+    if helie:
+        out.append(helie_block(helie, token, can_act))
+    # Pendant une bascule de compte, la page se relit toutes les deux secondes : on voit la fin arriver ; pendant une
+    # mise à jour d'Helie, toutes les cinq secondes.
     busy = any(b[0] == "run" for b in banners)
     out.append("</div>")
-    return page(NAME, "\n".join(out), glob, refresh=2 if busy else 30, script=True, now=now, layout="accueil")  # la recherche survit au rechargement : elle est dans l'adresse
+    return page(NAME, "\n".join(out), glob, refresh=2 if busy else (5 if (helie or {}).get("running") else 30), script=True,
+                now=now, layout="accueil")  # la recherche survit au rechargement : elle est dans l'adresse
 
 
 # ---------------------------------------------------------------------------
@@ -3485,6 +3491,39 @@ def language_block(token, back="/"):
             '<span class="ligne-age"><span class="periode" role="group" aria-label="%s">%s</span></span></form></li></ul></section>'
             % (p_("interface", "Language"), e(token), e(back), ic("langue", "c-calme"), _("Interface"), p_("interface", "Language"),
                buttons))
+
+
+def helie_block(info, token="", can_act=False):
+    """Helie lui-même, en bas de l'accueil : sa version, et la mise à jour quand une version plus récente est publiée.
+    info : {version, channel (uv, pipx, brew, pip, git, clone), commit, latest, running, failed}."""
+    info = info or {}
+    how = info.get("channel")
+    state, cls, action, notes = "", "", "", []
+    if how == "git":
+        state = _("development copy") + (" · git %s" % info["commit"] if info.get("commit") else "")
+    elif how == "clone":
+        state = _("installed from a folder")
+        notes.append(_("To update it: git pull in that folder, then run its installer again."))
+    elif info.get("running"):
+        state, cls = _("updating…"), " c-ambre"
+        notes.append(_("Helie is updating itself, then its projects; the front restarts by itself."))
+    elif info.get("latest"):
+        state, cls = _("version %s available") % info["latest"], " c-ambre"
+        if can_act and token:
+            action = ('<div class="helie-action"><form method="post" action="/helie/mise-a-jour">'
+                      '<input type="hidden" name="token" value="%s"><button class="bouton plein" type="submit">%s</button>'
+                      '</form></div>' % (e(token), e(_("Update to %s") % info["latest"])))
+        else:
+            notes.append(_("Updating is done from this Mac, or from your own Tailscale user."))
+    elif info.get("checked"):
+        state = _("up to date")
+    if info.get("failed") and not info.get("running"):
+        notes.append(_("The last update failed: see %s.") % info["failed"])
+    rows = ['<li><div class="ligne">%s<span class="ligne-titre">%s</span><span class="ligne-age%s">%s</span></div>%s</li>'
+            % (ic("relire", "c-calme"), e("Helie %s" % (info.get("version") or "?")), cls, glue(state), action)]  # i18n-ok : nom propre
+    rows.extend('<li class="vide">%s</li>' % e(n) for n in notes)
+    return ('<section class="bloc" id="helie"><h2 class="bloc-titre">%s</h2><ul class="panneau">%s</ul></section>'
+            % (_("Version"), "".join(rows)))
 
 
 def period_switch(base, periode, extra=""):
