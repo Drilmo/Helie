@@ -5,6 +5,15 @@ All notable changes to this project are written here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Linux support: the front and each project's supervisor register with systemd user units
+  (`~/.config/systemd/user/com.claude-coord.*.service`) instead of launchd, with the same
+  start, status, restart and stop behaviour. Language detection reads `LANG` on Linux.
+  Dictation and iMessage stay macOS-only. See [docs/linux.md](docs/linux.md).
+
 ## [0.1.0] - 2026-12-13
 
 First public release.

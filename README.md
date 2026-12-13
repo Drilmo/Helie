@@ -9,7 +9,7 @@
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [FAQ](#faq) · [Contributing](CONTRIBUTING.md) · [Français](README.fr.md)
@@ -49,7 +49,7 @@ coord/start-coordinator.sh        # the coordinator, and the supervisor with it
 open http://127.0.0.1:8765        # the front; from your phone, over Tailscale: coord/front.sh url
 ```
 
-You need macOS, a recent [Claude Code](https://docs.claude.com/en/docs/claude-code) signed in to your account,
+You need macOS or Linux, a recent [Claude Code](https://docs.claude.com/en/docs/claude-code) signed in to your account,
 git, the [GitHub CLI](https://cli.github.com/) and Python 3.9 or newer (the one that ships with macOS is enough).
 See [Requirements](#requirements).
 
@@ -110,14 +110,14 @@ flowchart LR
     sup -.-> c2
 ```
 
-Everything runs on your Mac. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
+Everything runs on your machine. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
 agents and the workflow that the installer writes. The coordination (plan, tasks, memory, knowledge, log) lives in
 `~/.claude-coord/<project>/`. The front is a small Python server with no dependency, which listens on `127.0.0.1`
 and is published only on your Tailscale network.
 
 ## Requirements
 
-- **macOS.** Helie is designed and tested on macOS: automatic start goes through launchd.
+- **macOS or Linux.** Helie is designed and tested on macOS. On Linux, automatic start goes through systemd user units instead of launchd; see [Linux notes](docs/linux.md).
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, recent (background sessions with `claude --bg`),
   signed in to your account.
 - **git**, and **Python 3.9 or newer**: the one that ships with macOS is enough, there is nothing to install.
@@ -130,7 +130,7 @@ Optional:
 | [Tailscale](https://tailscale.com/) | opening the front from your other devices, on your private network |
 | [Ollama](https://ollama.com/) with `bge-m3` | search by meaning in the knowledge base |
 | [claude-swap](https://pypi.org/project/claude-swap/) (`uv tool install claude-swap`) | several Claude accounts, and switching between them |
-| [MacParakeet](https://github.com/moona3k/macparakeet) (`macparakeet-cli`) and `ffmpeg` | dictation, transcribed on the Mac |
+| [MacParakeet](https://github.com/moona3k/macparakeet) (`macparakeet-cli`) and `ffmpeg` | dictation on macOS, transcribed locally |
 
 ## Installation
 
@@ -178,7 +178,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase` |
 | `FRONT` | `on` | the front shared by all your projects |
 | `AUTOSTART` | `on` | the supervisor and the front start again on their own when you log in |
-| `HELIE_LANG` | the language already chosen, else the Mac's | `en` or `fr`; the front's "Language" setting takes over afterwards |
+| `HELIE_LANG` | the language already chosen, else the system's | `en` or `fr`; the front's "Language" setting takes over afterwards |
 
 ### What the installation writes on your machine
 
@@ -189,7 +189,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `~/.claude-coord/<project>/` | the coordination: plan, children, memory, knowledge, log |
 | `~/.claude-coord/_bin/` | the shared programs: front, search, statistics… |
 | `~/.claude-coord/_front/` | the front's data (or the `HELIE_DATA` folder) |
-| `~/Library/LaunchAgents/com.claude-coord.*.plist` | automatic start of the front and of the supervisor, written when they first start |
+| `~/Library/LaunchAgents/com.claude-coord.*.plist` (macOS) or `~/.config/systemd/user/com.claude-coord.*.service` (Linux) | automatic start of the front and of the supervisor, written when they first start |
 
 The front adds only its own publication to Tailscale (`tailscale serve`, port 8443), and removes it when it stops.
 `coord/front.sh stop` stops the front, and `coord/watch.sh stop` the project's supervisor (each project has its own);
@@ -207,8 +207,8 @@ do without asking you, before you start a project.
 ## FAQ
 
 **Does it work on Linux or Windows?**
-Not yet: automatic start goes through launchd, and dictation uses a Mac tool. Linux support would be welcome, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Linux works, with limits: automatic start uses systemd user units, and dictation and iMessage stay
+macOS-only. Windows is not supported. See [Linux notes](docs/linux.md).
 
 **Does it use more tokens than Claude Code alone?**
 The supervisor and the front call no model. The coordinator and each child are ordinary Claude Code sessions and use
@@ -219,7 +219,7 @@ tokens as any session does, the coordinator included when it is woken up to hand
 Helie has no server. Your code goes where Claude Code, your git and your `gh` send it: to Anthropic, as with any
 Claude Code session, and to your GitHub. The children push their branches and open pull requests, the supervisor
 reads the pull requests and their CI and merges them if `AUTO_MERGE=on`, and the front publishes or clones a
-repository when you ask it to. The front, the memory and the knowledge base stay on your Mac. Notifications go
+repository when you ask it to. The front, the memory and the knowledge base stay on your machine. Notifications go
 through your browser's push service as an encrypted block, or through iMessage if you turn it on; they carry a
 title and a short line, such as the command waiting for your permission.
 

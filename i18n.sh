@@ -1,5 +1,6 @@
 # Helie's language for shell messages, same rules as i18n.py: HELIE_LANG, then the "lang" file of the front's
-# data, then the Mac's first language. One catalog: locales/fr.json next to i18n.py ({English: French}).
+# data, then the system's language (the Mac's first language on macOS, LANG and friends on Linux). One catalog:
+# locales/fr.json next to i18n.py ({English: French}).
 #   t "English text" [printf arguments...]  prints the text in Helie's language, then a newline.
 #   The text is a printf format (%s, %d, %% for a percent sign), on one line, without $, backquote, backslash
 #   or straight double quote inside. Cost: nothing in English; in French an awk lookup in $I18N_TSV when it is
@@ -16,7 +17,13 @@ if [ -z "${I18N_LANG:-}" ]; then
     *) I18N_LANG="$(head -n 1 "${HELIE_DATA:-${FRONT_DIR:-$HOME/.claude-coord/_front}}/lang" 2>/dev/null | tr -d '[:space:]' || true)"
        case "$I18N_LANG" in
          fr|en) ;;
-         *) case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2 || true)" in
+         *) SYS_LANG=""
+            if [ "$(uname)" = "Linux" ]; then
+              for v in "${LANGUAGE:-}" "${LC_ALL:-}" "${LANG:-}"; do
+                case "$v" in fr*) SYS_LANG=fr; break ;; en*) SYS_LANG=en; break ;; esac
+              done
+            fi
+            case "${SYS_LANG:-$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2 || true)}" in
               fr) I18N_LANG=fr ;;
               *) I18N_LANG=en ;;
             esac ;;

@@ -9,7 +9,7 @@
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![version](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
 [![licence : MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![macOS et Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
 [Démarrage rapide](#démarrage-rapide) · [Fonctionnement](#fonctionnement) · [FAQ](#faq) · [Contribuer](CONTRIBUTING.md) · [English](README.md)
@@ -49,7 +49,7 @@ coord/start-coordinator.sh        # le coordinateur, et le superviseur avec lui
 open http://127.0.0.1:8765        # le front ; depuis ton téléphone, par Tailscale : coord/front.sh url
 ```
 
-Il faut macOS, un [Claude Code](https://docs.claude.com/en/docs/claude-code) récent connecté à ton compte, git, la
+Il faut macOS ou Linux, un [Claude Code](https://docs.claude.com/en/docs/claude-code) récent connecté à ton compte, git, la
 [GitHub CLI](https://cli.github.com/) et Python 3.9 ou plus récent (celui de macOS suffit). Voir
 [Prérequis](#prérequis).
 
@@ -118,7 +118,7 @@ et n'est publié que sur ton réseau Tailscale.
 
 ## Prérequis
 
-- **macOS.** Helie est conçu et testé sur macOS : le démarrage automatique passe par launchd.
+- **macOS ou Linux.** Helie est conçu et testé sur macOS. Sous Linux, le démarrage automatique passe par des units systemd utilisateur plutôt que launchd ; voir [les notes Linux](docs/linux.md).
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, récent (sessions en arrière-plan `claude --bg`),
   connecté à ton compte.
 - **git**, et **Python 3.9 ou plus récent** : celui de macOS suffit, aucun paquet à installer.
@@ -190,7 +190,7 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `~/.claude-coord/<projet>/` | la coordination : plan, enfants, mémoire, connaissances, journal |
 | `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques… |
 | `~/.claude-coord/_front/` | les données du front (ou le dossier `HELIE_DATA`) |
-| `~/Library/LaunchAgents/com.claude-coord.*.plist` | le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
+| `~/Library/LaunchAgents/com.claude-coord.*.plist` (macOS) ou `~/.config/systemd/user/com.claude-coord.*.service` (Linux) | le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
 
 Le front n'ajoute à Tailscale que sa propre publication (`tailscale serve`, port 8443), et la retire à l'arrêt.
 `coord/front.sh stop` arrête le front, et `coord/watch.sh stop` le superviseur du projet (chaque projet a le sien) ;
@@ -208,8 +208,8 @@ liste de ce que les enfants font sans te demander, avant de lancer un projet.
 ## FAQ
 
 **Est-ce que ça marche sous Linux ou Windows ?**
-Pas encore : le démarrage automatique passe par launchd, et la dictée utilise un outil du Mac. Une version Linux
-serait la bienvenue, voir [CONTRIBUTING.md](CONTRIBUTING.md) (en anglais).
+Linux marche, avec des limites : le démarrage automatique utilise des units systemd utilisateur, et la dictée et
+l'iMessage restent réservés à macOS. Windows n'est pas pris en charge. Voir [les notes Linux](docs/linux.md).
 
 **Est-ce que ça consomme plus de tokens que Claude Code seul ?**
 Le superviseur et le front n'appellent aucun modèle. Le coordinateur et chaque enfant sont des sessions Claude Code

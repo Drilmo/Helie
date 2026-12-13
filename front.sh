@@ -7,8 +7,9 @@
 #   FRONT_TS_PORT    port publié sur ton réseau Tailscale (8443)
 #   FRONT_TAILSCALE  on | off
 #   FRONT_ACTIONS    on | off : off remet le front en lecture seule (plus de changement de compte)
-#   FRONT_AUTOSTART  on | off : sur macOS, « start » inscrit aussi le front à l'ouverture de ta
-#                    session ; il repart seul après un redémarrage du Mac, jusqu'à « stop » (on)
+#   FRONT_AUTOSTART  on | off : « start » inscrit aussi le front à l'ouverture de ta session
+#                    (launchd sur macOS, unit systemd utilisateur sous Linux) ; il repart seul
+#                    après un redémarrage, jusqu'à « stop » (on)
 # Ce script n'ajoute et ne retire que SA publication Tailscale ; il ne touche jamais aux autres.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -29,6 +30,9 @@ AUTO="${FRONT_AUTOSTART:-on}"
 export FRONT_ACTIONS="${FRONT_ACTIONS:-on}"
 LABEL="com.claude-coord.front"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UNIT="$LABEL.service"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNITFILE="$UNIT_DIR/$UNIT"
 # Priorité normale : en « Background », macOS bride le front et tout ce qu'il lance (claude agents passait
 # de 0,2 s à 2 à 20 s sur un Mac chargé). Une inscription plus ancienne est refaite par « restart », ou par
 # « start » quand le front ne répond pas ; sinon « start » la corrige sur disque, sans interrompre le front.
@@ -48,19 +52,48 @@ fi
 
 running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
+has_systemd() { [ "$(uname)" = "Linux" ] && command -v systemctl >/dev/null 2>&1; }
 # The registration at login is shared by every front of this user (same label). Only the real front, on the data
 # folder of the system's user directory (not HOME, which a test can change), registers or touches it. A front on
 # another folder (HELIE_DATA: a test, a sandbox) runs as a plain process: what it launches inherits HELIE_DATA, and
 # it can neither restart nor stop the real one. Same rule as the accounts (accounts.unsafe_for_writes).
 REAL_FRONT="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)/.claude-coord/_front"
 own_data() { [ "$(cd "$FRONT" 2>/dev/null && pwd -P)" = "$(cd "$REAL_FRONT" 2>/dev/null && pwd -P)" ]; }
-can_autostart() { [ "$AUTO" = "on" ] && has_launchd && own_data; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+can_autostart() { [ "$AUTO" = "on" ] && { has_launchd || has_systemd; } && own_data; }
+agent_loaded() {
+  if has_launchd; then
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+  elif has_systemd; then
+    systemctl --user is-active "$UNIT" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
 # L'inscription existante lance-t-elle bien CE script ? On ne touche jamais à celle d'une autre installation.
 # Les chemins sont comparés une fois résolus : le script est souvent appelé par un lien (~/.claude-coord/_bin
 # vers le dépôt) alors que l'inscription nomme le dépôt, ou l'inverse. Inscription illisible : comparaison du texte.
 agent_ours() {
   own_data || return 1
+  if has_systemd; then
+    [ -f "$UNITFILE" ] || return 1
+    local rc=0
+    python3 - "$UNITFILE" "$BIN/front.sh" <<'__PY__' || rc=$?
+import os, shlex, sys
+try:
+    args = []
+    with open(sys.argv[1], encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("ExecStart="):
+                args = shlex.split(line.split("=", 1)[1])
+                break
+except Exception:
+    sys.exit(2)
+me = os.path.realpath(sys.argv[2])
+sys.exit(0 if any(os.path.realpath(a) == me for a in args) else 1)
+__PY__
+    if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$UNITFILE"; return; fi
+    return "$rc"
+  fi
   [ -f "$PLIST" ] || return 1
   local rc=0
   python3 - "$PLIST" "$BIN/front.sh" <<'__PY__' || rc=$?
@@ -76,7 +109,10 @@ __PY__
   if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$PLIST"; return; fi
   return "$rc"
 }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_foreign() {
+  if has_systemd; then [ -f "$UNITFILE" ] && ! agent_ours
+  else [ -f "$PLIST" ] && ! agent_ours; fi
+}
 wait_answers() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if answers; then return 0; fi
@@ -105,6 +141,112 @@ data = {
 with open(plist, "wb") as f:
     plistlib.dump(data, f)
 __PY__
+}
+write_unit_to() { # $1 : le fichier de l'unit à écrire (l'inscription systemd, pendant de la plist)
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$BIN" "$LOG" "$PATH" "${LANG:-en_US.UTF-8}" <<'__PY__'
+import os, sys
+target, bindir, log, path, lang = sys.argv[1:6]
+
+def esc(v):  # « % » ouvre un spécificateur systemd : il s'écrit doublé
+    return v.replace("%", "%%")
+
+def arg(v):
+    v = esc(v)
+    if any(c in v for c in ' \t"'):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return v
+
+lines = [
+    "[Unit]",
+    "Description=Helie tracking front",
+    "After=network.target",
+    "",
+    "[Service]",
+    "ExecStart=" + " ".join(arg(a) for a in ("/bin/bash", bindir + "/front.sh", "run")),
+    "Environment=PATH=" + esc(path),
+    "Environment=LANG=" + esc(lang),
+    "Environment=PYTHONIOENCODING=utf-8",
+    "Restart=always",
+    "RestartSec=30",
+    "StandardOutput=append:" + esc(log),
+    "StandardError=append:" + esc(log),
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+]
+tmp = target + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+os.replace(tmp, target)
+__PY__
+}
+write_unit() { write_unit_to "$UNITFILE"; }
+write_registration() {
+  if has_systemd; then write_unit; else write_plist; fi
+}
+registration_current() { # l'inscription sur disque est-elle déjà celle de cette version ?
+  if has_systemd; then
+    # Comme fix_plist garde le PATH retenu, la comparaison ignore les lignes Environment= : seul
+    # le reste (ExecStart, redémarrage, journal) dit si l'inscription est de cette version.
+    local tmp
+    tmp="$(mktemp)"
+    if write_unit_to "$tmp"; then
+      python3 - "$tmp" "$UNITFILE" <<'__PY__'
+import sys
+def kept(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [l for l in f if not l.startswith("Environment=")]
+    except OSError:
+        return None
+sys.exit(0 if kept(sys.argv[1]) == kept(sys.argv[2]) else 1)
+__PY__
+      local rc=$?
+      rm -f "$tmp"
+      return "$rc"
+    fi
+    rm -f "$tmp"
+    return 1
+  fi
+  plist_current
+}
+fix_registration() { # met l'inscription sur disque à jour, sans redémarrer le front en cours
+  if has_systemd; then
+    write_unit || return 1
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    return 0
+  fi
+  fix_plist
+}
+load_agent() { # charge l'inscription et démarre le front avec elle
+  if has_launchd; then
+    local _try
+    for _try in 1 2 3 4; do
+      if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then return 0; fi
+      sleep 2
+    done
+    return 1
+  elif has_systemd; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || return 1
+    systemctl --user enable --now "$UNIT" >/dev/null 2>&1 || systemctl --user start "$UNIT" >/dev/null 2>&1 || return 1
+    agent_loaded
+    return $?
+  fi
+  return 1
+}
+unload_agent() {
+  if has_launchd; then
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  elif has_systemd; then
+    systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+  fi
+}
+remove_registration() { # retire l'inscription (le front ne repartira plus seul)
+  unload_agent
+  rm -f "$PLIST" "$UNITFILE"
+  if has_systemd; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
 }
 plist_current() { # l'inscription, sur disque et chargée, a-t-elle la priorité de cette version ?
   local loaded
@@ -158,6 +300,13 @@ sys.exit(r.returncode)
 __PY__
 }
 wake_agent() { # relance le front inscrit ; si son inscription date d'avant la priorité normale, la refait
+  if has_systemd; then
+    # Relancé par le front lui-même, ce restart le tue en route : le travail est déjà confié au
+    # gestionnaire systemd, qui le mène à bout ; l'échec du client ici ne veut rien dire.
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user restart "$UNIT" >/dev/null 2>&1 || true
+    return 0
+  fi
   if plist_current || ! fix_plist; then
     launchctl kickstart -k "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
   elif reload_agent; then
@@ -257,7 +406,7 @@ publish() { # publie sur Tailscale si son port est libre ; échoue seulement si 
 }
 
 show() {
-  if answers; then t "Front running on this Mac: %s/" "$LOCAL"; else t "Front stopped."; fi
+  if answers; then t "Front running on this machine: %s/" "$LOCAL"; else t "Front stopped."; fi
   if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
   if [ "$USE_TS" != "on" ]; then t "Tailscale publication turned off (FRONT_TAILSCALE)."; return; fi
   read -r state url < <(ts_info)
@@ -265,8 +414,8 @@ show() {
     nous)       t "From your Tailscale devices: %s" "$url" ;;
     libre)      t "Not published on Tailscale yet (front.sh start does it)." ;;
     autre)      t "Tailscale port %s is already used for something else: change FRONT_TS_PORT in %s/config.env." "$TS_PORT" "$FRONT" ;;
-    hors-ligne) t "Tailscale isn't connected: the front can only be read on this Mac." ;;
-    absent)     t "Tailscale not found: the front can only be read on this Mac." ;;
+    hors-ligne) t "Tailscale isn't connected: the front can only be read on this machine." ;;
+    absent)     t "Tailscale not found: the front can only be read on this machine." ;;
   esac
 }
 
@@ -294,24 +443,19 @@ case "${1:-status}" in
         if ! answers; then
           wake_agent
           wait_answers_long || true
-        elif ! plist_current; then
-          fix_plist || true
+        elif ! registration_current; then
+          fix_registration || true
         fi
       fi
       if ! agent_loaded || ! agent_ours; then
         # Pas (ou plus) inscrit : on arrête une éventuelle instance simple, puis on inscrit.
         if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; sleep 1; fi
-        write_plist
-        REGISTERED=0
-        for _ in 1 2 3 4; do
-          if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-          sleep 2
-        done
-        if [ "$REGISTERED" = "1" ]; then
+        write_registration
+        if load_agent; then
           wait_answers_long || true
         else
           t "Startup registration failed: plain start, without automatic restart." >&2
-          rm -f "$PLIST"
+          remove_registration
         fi
       fi
     fi
@@ -346,8 +490,7 @@ case "${1:-status}" in
     ;;
   stop)
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      remove_registration
     fi
     if [ -n "$TS" ]; then
       read -r state _url < <(ts_info)

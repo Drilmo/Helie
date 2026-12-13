@@ -5,8 +5,8 @@ pull request.
 
 ## Scope
 
-Helie runs on macOS only today: automatic start goes through launchd, and dictation uses a Mac tool. Support for
-Linux would be welcome. Help wanted: if you want to try, open an issue first so that we can agree on the approach.
+Helie runs on macOS and Linux: automatic start goes through launchd on macOS and systemd user units on Linux.
+Dictation and iMessage remain macOS-only; see [docs/linux.md](docs/linux.md) for what does not work on Linux yet.
 
 ## Requirements
 
@@ -92,7 +92,7 @@ Never run the installer against your real home folder. It writes in `~/.claude`,
 Use a throwaway `HOME` and keep everything else off or away from your real setup:
 
 - `HOME` set to a new temporary folder.
-- `FRONT=off` and `AUTOSTART=off`, so that nothing starts and nothing registers with launchd.
+- `FRONT=off` and `AUTOSTART=off`, so that nothing starts and nothing registers at login (launchd or systemd).
 - Another `FRONT_PORT` than the default, if a test needs the front.
 - Fake `claude`, `gh`, `cswap` and `tailscale` commands, put first on `PATH`. Small scripts that print a fixed
   answer are enough.

@@ -4480,6 +4480,8 @@ def save_notify(cfg):
 
 def send_message(to, text):
     """Envoie un iMessage depuis l'app Messages de ce Mac. Renvoie (réussi, ce qui a manqué)."""
+    if sys.platform != "darwin" or not shutil.which("osascript"):
+        return False, _("iMessage can only be sent from macOS: on this machine, use the website notifications instead.")
     to = to.strip() if "@" in to else re.sub(r"[ .-]", "", to)
     try:
         r = subprocess.run(MESSAGE_SCRIPT + [to, text], capture_output=True, timeout=60)
@@ -5681,7 +5683,7 @@ def transcribe(data, name):
     explication)."""
     tool = dictation_tool()
     if not tool:
-        return False, _("The dictation tool (macparakeet-cli) was not found on this Mac.")
+        return False, _("The dictation tool (macparakeet-cli) was not found on this machine.")
     ext = os.path.splitext(safe_name(name) or "")[1].lower()
     if ext not in (".m4a", ".mp4", ".webm", ".ogg", ".wav", ".aac", ".caf", ".mp3"):
         ext = ".m4a"
@@ -5712,7 +5714,7 @@ def transcribe(data, name):
                                              capture_output=True, timeout=120).returncode == 0:
                     rc, text = heard(wav)
         if rc != 0:
-            return False, _("The transcription failed. Check MacParakeet on the Mac (macparakeet-cli health).")
+            return False, _("The transcription failed. Check MacParakeet on this machine (macparakeet-cli health).")
         if not text:
             return False, _("I heard nothing in this recording.")
         return True, text

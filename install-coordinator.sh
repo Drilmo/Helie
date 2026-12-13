@@ -49,9 +49,9 @@
 #                      <COORD_DIR>/project/WORKFLOW_PROMPT.md then serves as its instruction for its workflows.
 #       These five settings and MAX_CHILDREN can later be changed from the front (project page, "Settings")
 #       or in coord/config.env. They apply to sessions launched afterwards; an update keeps them.
-#   AUTOSTART=on|off   on macOS, the supervisor and the front register at login
-#                      when you start them: they restart by themselves after a Mac restart,
-#                      until you stop them (default: on)
+#   AUTOSTART=on|off   the supervisor and the front register at login (launchd on macOS,
+#                      a systemd user unit on Linux) when you start them: they restart by
+#                      themselves after a restart, until you stop them (default: on)
 #   FRONT=on|off       tracking front shared by all your projects, published on your Tailscale network
 #                      if it is installed (default: on). Commands: coord/front.sh start|stop|status
 #                      It also carries the project's scheduled tasks (coord/schedule.sh: an instruction sent
@@ -62,7 +62,7 @@
 #                      chosen in its Settings, from the front, and can be changed at any time.
 #                      In a thread, the "+" attaches images and files to your message (stored in
 #                      <COORD_DIR>/inbox/, which the session reads); the microphone dictates your message if
-#                      macparakeet-cli is installed on the Mac: it transcribes locally, nothing leaves the machine.
+#                      macparakeet-cli is installed (macOS only): it transcribes locally, nothing leaves the machine.
 #                      The project memory (<COORD_DIR>/project/) is shared by the coordinator and the children,
 #                      in the form of Claude's projects; coord/memory.sh creates and checks it.
 #   HELIE_LANG=fr|en  Helie's language: pages, messages and session instructions (default: the one already
@@ -82,7 +82,8 @@ set -euo pipefail
 # Shell messages in Helie's language. One definition: evaluated here, written to coord/i18n.sh further down.
 IFS= read -r -d '' I18N_SH <<'__SH__' || true
 # Helie's language for shell messages, same rules as i18n.py: HELIE_LANG, then the "lang" file of the front's
-# data, then the Mac's first language. One catalog: locales/fr.json next to i18n.py ({English: French}).
+# data, then the system's language (the Mac's first language on macOS, LANG and friends on Linux). One catalog:
+# locales/fr.json next to i18n.py ({English: French}).
 #   t "English text" [printf arguments...]  prints the text in Helie's language, then a newline.
 #   The text is a printf format (%s, %d, %% for a percent sign), on one line, without $, backquote, backslash
 #   or straight double quote inside. Cost: nothing in English; in French an awk lookup in $I18N_TSV when it is
@@ -99,7 +100,13 @@ if [ -z "${I18N_LANG:-}" ]; then
     *) I18N_LANG="$(head -n 1 "${HELIE_DATA:-${FRONT_DIR:-$HOME/.claude-coord/_front}}/lang" 2>/dev/null | tr -d '[:space:]' || true)"
        case "$I18N_LANG" in
          fr|en) ;;
-         *) case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2 || true)" in
+         *) SYS_LANG=""
+            if [ "$(uname)" = "Linux" ]; then
+              for v in "${LANGUAGE:-}" "${LC_ALL:-}" "${LANG:-}"; do
+                case "$v" in fr*) SYS_LANG=fr; break ;; en*) SYS_LANG=en; break ;; esac
+              done
+            fi
+            case "${SYS_LANG:-$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2 || true)}" in
               fr) I18N_LANG=fr ;;
               *) I18N_LANG=en ;;
             esac ;;
@@ -335,10 +342,17 @@ if [ -n "${HELIE_LANG:-}" ]; then
     *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
   esac
 elif [ ! -s "$FRONT_DIR/lang" ]; then
-  case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2)" in
-    fr) echo fr ;;
-    *) echo en ;;
-  esac > "$FRONT_DIR/lang"
+  if [ "$(uname)" = "Linux" ]; then
+    case "${LANGUAGE:-${LC_ALL:-${LANG:-}}}" in
+      fr*) echo fr ;;
+      *) echo en ;;
+    esac > "$FRONT_DIR/lang"
+  else
+    case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2)" in
+      fr) echo fr ;;
+      *) echo en ;;
+    esac > "$FRONT_DIR/lang"
+  fi
 fi
 HELIE_LANG="$(head -n 1 "$FRONT_DIR/lang")"
 # Pas exportée : le fichier lang suffit à ce que l'installeur lance, et le front, le superviseur et les sessions
@@ -1288,7 +1302,7 @@ tel quel en anglais (ou tant qu'il n'a pas de traduction). Chaque autre langue a
 
 La langue : HELIE_LANG (fr ou en) s'il est donné ; sinon le fichier « lang » des données du front
 (HELIE_DATA/lang, ou ~/.claude-coord/_front/lang), écrit par l'installeur et par le front ; sinon la langue du
-Mac (le français s'il est la première langue préférée) ; sinon l'anglais. Le fichier est relu au plus toutes les
+système (sur macOS la première langue préférée, sous Linux LANG et ses voisins) ; sinon l'anglais. Le fichier est relu au plus toutes les
 dix secondes : un changement fait depuis le front gagne aussi les autres programmes (superviseur, scripts).
 Helie s'appelait Orbite : ORBITE_LANG et ORBITE_DATA sont encore lus quand HELIE_LANG et HELIE_DATA manquent.
 
@@ -1298,6 +1312,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1321,19 +1336,27 @@ def lang_file():
     return os.path.join(data_dir(), "lang")
 
 
-def _mac_lang():
-    """La première langue préférée du Mac, lue une fois ; launchd donne LANG=en_US au front, inutilisable ici."""
+def _os_lang():
+    """La langue du système, lue une fois. Sur macOS, la première langue préférée (launchd donne
+    LANG=en_US au front, inutilisable ici) ; sous Linux, LANGUAGE puis LC_ALL puis LANG."""
     if _state["mac"] is None:
         found = ""
-        try:
-            out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, timeout=5).stdout
-            for part in out.decode("utf-8", "replace").replace("(", " ").replace(")", " ").split(","):
-                code = part.strip().strip('"').lower()
+        if sys.platform.startswith("linux"):
+            for var in ("LANGUAGE", "LC_ALL", "LANG"):
+                code = (os.environ.get(var) or "").split(":")[0].split(".")[0].split("_")[0].strip().lower()
                 if code:
                     found = code[:2]
                     break
-        except (OSError, subprocess.SubprocessError):
-            pass
+        else:
+            try:
+                out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, timeout=5).stdout
+                for part in out.decode("utf-8", "replace").replace("(", " ").replace(")", " ").split(","):
+                    code = part.strip().strip('"').lower()
+                    if code:
+                        found = code[:2]
+                        break
+            except (OSError, subprocess.SubprocessError):
+                pass
         _state["mac"] = found
     return _state["mac"]
 
@@ -1349,7 +1372,7 @@ def _resolve():
             return code
     except OSError:
         pass
-    return "fr" if _mac_lang() == "fr" else "en"
+    return "fr" if _os_lang() == "fr" else "en"
 
 
 def lang():
@@ -1557,7 +1580,6 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "   otherwise each child will stop to ask you for permission to run the tests.": "   sinon chaque enfant s'arrêtera pour te demander l'autorisation de lancer les tests.",
 "   worktrees, which only see what is committed.": "   worktrees, qui ne voient que ce qui est committé.",
 "  (AUTO_CLEAN='%s' in coord/config.env). By hand: coord/clean-children.sh [name].": "  (AUTO_CLEAN='%s' dans coord/config.env). À la main : coord/clean-children.sh [nom].",
-"  Mac restart. The coordinator and the children, however, do not restart by themselves: run": "  redémarrage du Mac. Le coordinateur et les enfants, eux, ne repartent pas seuls : relance",
 "  They can be changed from the front (project page, “Settings”) and apply to sessions launched afterwards.": "  Ils se changent depuis le front (page du projet, « Réglages ») et valent pour les sessions lancées ensuite.",
 "  Workflow instruction for children in ultracode mode: %s/project/WORKFLOW_PROMPT.md": "  Consigne de workflows des enfants en mode ultracode : %s/project/WORKFLOW_PROMPT.md",
 "  [form to fix]": "  [forme à revoir]",
@@ -1569,6 +1591,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "  of which %d are code or data, searched by keywords only": "  dont %d de code ou de données, cherchés par mots-clés seulement",
 "  or right away if you tell it you switched account.": "  ou tout de suite si tu lui dis que tu as changé de compte.",
 "  relaunch of %s failed": "  échec de la relance de %s",
+"  restart. The coordinator and the children, however, do not restart by themselves: run": "  redémarrage. Le coordinateur et les enfants, eux, ne repartent pas seuls : relance",
 "  then add your accounts from the front (“Add an account”): you sign in yourself on Claude's page": "  puis ajoute tes comptes depuis le front (« Ajouter un compte ») : tu te connectes toi-même sur la page de",
 "  vectors: %d/%d": "  vecteurs : %d/%d",
 " %s is at %s%%.": " %s est à %s %%.",
@@ -1979,7 +2002,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "Also switch at a model's week threshold": "Basculer aussi au seuil de la semaine d'un modèle",
 "An account switch is already in progress.": "Un changement de compte est déjà en cours.",
 "An awaited PR was closed": "Une PR attendue a été fermée",
-"An iMessage sent by this Mac": "Un iMessage envoyé par ce Mac",
+"An iMessage sent by this machine": "Un iMessage envoyé par cette machine",
 "An internal repository only exists inside an organization.": "Un dépôt interne n'existe que dans une organisation.",
 "And %s, in “Other”.": "Et %s, dans « Autres ».",
 "Another account": "Un autre compte",
@@ -2230,7 +2253,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "From this device": "Depuis cet appareil",
 "From your Tailscale devices: %s": "Depuis tes appareils Tailscale : %s",
 "Front not found: run install-coordinator.sh again.": "Front introuvable : relance install-coordinator.sh.",
-"Front running on this Mac: %s/": "Front en marche sur ce Mac : %s/",
+"Front running on this machine: %s/": "Front en marche sur cette machine : %s/",
 "Front stopped.": "Front arrêté.",
 "Front stopped. It won't start again by itself.": "Front arrêté. Il ne repartira pas tout seul.",
 "Gap": "Écart",
@@ -2898,8 +2921,8 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "Switching or adding an account is done from this Mac, or from your own Tailscale user.": "Changer ou ajouter un compte se fait depuis ce Mac, ou depuis ton propre utilisateur Tailscale.",
 "Switching to account %s failed.": "Le passage sur le compte %s a échoué.",
 "Tailscale didn't answer within 25 seconds. If it asks for an activation (Serve or HTTPS), open the link above, then run this again.": "Tailscale n'a pas répondu en 25 secondes. S'il demande une activation (Serve ou HTTPS), ouvre le lien ci-dessus puis relance.",
-"Tailscale isn't connected: the front can only be read on this Mac.": "Tailscale n'est pas connecté : le front n'est lisible que sur ce Mac.",
-"Tailscale not found: the front can only be read on this Mac.": "Tailscale introuvable : le front n'est lisible que sur ce Mac.",
+"Tailscale isn't connected: the front can only be read on this machine.": "Tailscale n'est pas connecté : le front n'est lisible que sur cette machine.",
+"Tailscale not found: the front can only be read on this machine.": "Tailscale introuvable : le front n'est lisible que sur cette machine.",
 "Tailscale port %s is already used for something else: change FRONT_TS_PORT in %s/config.env.": "Le port %s de Tailscale sert déjà à autre chose : change FRONT_TS_PORT dans %s/config.env.",
 "Tailscale publication of the front removed.": "Publication Tailscale du front retirée.",
 "Tailscale publication turned off (FRONT_TAILSCALE).": "Publication Tailscale désactivée (FRONT_TAILSCALE).",
@@ -2990,14 +3013,14 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "The current hour isn't over yet.": "L'heure en cours n'est pas finie.",
 "The description is %d characters long: one short line is enough (250 at most).": "La description fait %d caractères : une ligne courte suffit (250 au plus).",
 "The dialog closed before the confirmation. Nothing was confirmed.": "Le dialogue s'est fermé avant la validation. Rien n'a été validé.",
-"The dictation tool (macparakeet-cli) was not found on this Mac.": "L'outil de dictée (macparakeet-cli) est introuvable sur ce Mac.",
+"The dictation tool (macparakeet-cli) was not found on this machine.": "L'outil de dictée (macparakeet-cli) est introuvable sur cette machine.",
 "The file won’t load: download it instead.": "Le fichier ne se charge pas : télécharge-le à la place.",
 "The files of %s.": "Les fichiers de %s.",
 "The files to keep out of the repository could not be removed from the index: ": "Les fichiers à garder hors du dépôt n'ont pas pu être retirés de l'index : ",
 "The first commit failed: ": "Le premier commit a échoué : ",
 "The first commit is made with your git name. Nothing is sent anywhere other than GitHub.": "Le premier commit est fait avec ton nom git. Rien n'est envoyé ailleurs que sur GitHub.",
 "The first repository is coming.": "Le premier dépôt arrive.",
-"The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, once. Messages must be signed in to iMessage on this Mac.": "La première fois, macOS demande sur l'écran du Mac d'autoriser le contrôle de Messages : il faut l'accepter là-bas, une fois. Messages doit être connecté à iMessage sur ce Mac.",
+"The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, once. Messages must be signed in to iMessage on this machine.": "La première fois, macOS demande sur l'écran du Mac d'autoriser le contrôle de Messages : il faut l'accepter là-bas, une fois. Messages doit être connecté à iMessage sur cette machine.",
 "The five tasks merged in the period that took the longest, end to end.": "Les cinq tâches fusionnées dans la période qui ont pris le plus de temps, de bout en bout.",
 "The folder %s becomes a git repository, and a GitHub repository if needed.": "Le dossier %s devient un dépôt git, et s'il le faut un dépôt GitHub.",
 "The folder contents could not be read: ": "Le contenu du dossier n'a pas pu être lu : ",
@@ -3022,7 +3045,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "The list of connectors is not known yet: reread it first.": "La liste des connecteurs n'est pas encore connue : relis-la d'abord.",
 "The login did not complete, nothing was changed. Message from Claude Code: ": "La connexion n'a pas abouti, rien n'a été changé. Message de Claude Code : ",
 "The mean is pulled up by a few long tasks: %s.": "La moyenne est tirée vers le haut par quelques tâches longues : %s.",
-"The message goes from the Messages app on this Mac to the number or address you give here: your own.": "Le message part de l'app Messages de ce Mac vers le numéro ou l'adresse que tu donnes ici : les tiens.",
+"The message goes from the Messages app on this machine to the number or address you give here: your own.": "Le message part de l'app Messages de cette machine vers le numéro ou l'adresse que tu donnes ici : les tiens.",
 "The message is empty.": "Le message est vide.",
 "The message was not sent: ": "Le message n'est pas parti : ",
 "The message wasn’t sent.": "Le message n'est pas parti.",
@@ -3094,7 +3117,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "The task sheet is reserved for this Mac and your Tailscale user.": "La fiche de travail est réservée à ce Mac et à ton utilisateur Tailscale.",
 "The transcription didn’t succeed.": "La transcription n'a pas abouti.",
 "The transcription didn’t succeed: the front isn’t responding.": "La transcription n'a pas abouti : le front ne répond pas.",
-"The transcription failed. Check MacParakeet on the Mac (macparakeet-cli health).": "La transcription n'a pas abouti. Vérifie MacParakeet sur le Mac (macparakeet-cli health).",
+"The transcription failed. Check MacParakeet on this machine (macparakeet-cli health).": "La transcription n'a pas abouti. Vérifie MacParakeet sur cette machine (macparakeet-cli health).",
 "The transcription failed: %s": "La transcription n'a pas abouti : %s",
 "The view already exists: %s": "La vue existe déjà : %s",
 "The view already has %d tasks: remove some first.": "La vue a déjà %d tâches : retires-en d'abord.",
@@ -3536,6 +3559,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "header: “name: %s” does not match the file name, expected “name: %s”": "en-tête : « name: %s » ne correspond pas au nom du fichier, attendu « name: %s »",
 "heaviest token use first": "les plus gourmands en jetons d'abord",
 "high": "élevé",
+"iMessage can only be sent from macOS: on this machine, use the website notifications instead.": "L'iMessage ne peut être envoyé que depuis macOS : sur cette machine, utilise plutôt les notifications du site.",
 "iMessage turned off.": "iMessage désactivé.",
 "iMessage turned on. Send a test to check that it reaches your phone.": "iMessage activé. Envoie un essai pour vérifier qu'il arrive sur ton téléphone.",
 "idle": "au repos",
@@ -3588,7 +3612,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "link": "lien",
 "link to a file that does not exist: %s": "renvoi vers un fichier qui n'existe pas : %s",
 "link to a file that no longer exists: %s": "lien vers un fichier qui n'existe plus : %s",
-"local port, on this Mac only": "port local, sur ce Mac uniquement",
+"local port, on this machine only": "port local, sur cette machine uniquement",
 "long (%d characters): one subject per file, split it and link the pieces with [[name]]": "long (%d caractères) : un sujet par fichier, découpe-le et relie les morceaux par [[nom]]",
 "low": "faible",
 "macOS does not yet allow this Mac to control Messages. On the Mac: System Settings, Privacy & Security, Automation, then allow Messages for the front (python). Detail: ": "macOS n'autorise pas encore ce Mac à piloter Messages. Sur le Mac : Réglages Système, Confidentialité et sécurité, Automatisation, puis autorise Messages pour le front (python). Détail : ",
@@ -3665,7 +3689,7 @@ tool "$FRONT_BIN_DIR/locales/fr.json" <<'__END__'
 "of the weekly limit used": "de la limite de la semaine utilisés",
 "of yesterday at the same time": "d'hier à la même heure",
 "off: read-only, the front no longer offers to switch account": "off : lecture seule, le front ne propose plus de changer de compte",
-"off: the front stays readable on this Mac only": "off : le front reste lisible sur ce Mac seulement",
+"off: the front stays readable on this machine only": "off : le front reste lisible sur cette machine seulement",
 "office format: textutil unavailable (macOS only)": "format bureautique : textutil indisponible (macOS uniquement)",
 "oldest": "la plus ancienne",
 "on %s": "le %s",
@@ -9139,6 +9163,8 @@ def save_notify(cfg):
 
 def send_message(to, text):
     """Envoie un iMessage depuis l'app Messages de ce Mac. Renvoie (réussi, ce qui a manqué)."""
+    if sys.platform != "darwin" or not shutil.which("osascript"):
+        return False, _("iMessage can only be sent from macOS: on this machine, use the website notifications instead.")
     to = to.strip() if "@" in to else re.sub(r"[ .-]", "", to)
     try:
         r = subprocess.run(MESSAGE_SCRIPT + [to, text], capture_output=True, timeout=60)
@@ -10340,7 +10366,7 @@ def transcribe(data, name):
     explication)."""
     tool = dictation_tool()
     if not tool:
-        return False, _("The dictation tool (macparakeet-cli) was not found on this Mac.")
+        return False, _("The dictation tool (macparakeet-cli) was not found on this machine.")
     ext = os.path.splitext(safe_name(name) or "")[1].lower()
     if ext not in (".m4a", ".mp4", ".webm", ".ogg", ".wav", ".aac", ".caf", ".mp3"):
         ext = ".m4a"
@@ -10371,7 +10397,7 @@ def transcribe(data, name):
                                              capture_output=True, timeout=120).returncode == 0:
                     rc, text = heard(wav)
         if rc != 0:
-            return False, _("The transcription failed. Check MacParakeet on the Mac (macparakeet-cli health).")
+            return False, _("The transcription failed. Check MacParakeet on this machine (macparakeet-cli health).")
         if not text:
             return False, _("I heard nothing in this recording.")
         return True, text
@@ -19451,10 +19477,10 @@ def notifications(cfg, token, glob, note="", error="", push=None):
     out.append('<section class="bloc" id="imessage"><h2 class="bloc-titre">%s</h2>'
                '<details class="avance panneau"%s><summary class="ligne va">%s<span class="ligne-titre">'
                '%s</span>%s</summary>'
-               % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this Mac"),
+               % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this machine"),
                   ic("chevron", "va-signe")))
     out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>'
-               % _("The message goes from the Messages app on this Mac to the number or address you give here: your own."))
+               % _("The message goes from the Messages app on this machine to the number or address you give here: your own."))
     state = (_("On, sending to %s.") % e(mask_handle(to))) if on else (_("Off.") if to else _("Not set up yet."))
     out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>' % state)
     out.append('<form method="post" action="/notifications" style="margin-top:var(--e5)"><input type="hidden" name="token" value="%s">'
@@ -19470,7 +19496,7 @@ def notifications(cfg, token, glob, note="", error="", push=None):
                    % post_button("/notifications", _("Turn off iMessage"), token, (("action", "desactiver"),), "lien-discret"))  # i18n-ok : valeur de formulaire
     out.append('<p class="pied" style="padding-left:0;margin-top:var(--e4)">%s</p></details></section>'
                % _("The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, "
-                   "once. Messages must be signed in to iMessage on this Mac."))
+                   "once. Messages must be signed in to iMessage on this machine."))
     return page(_("Notifications"), "\n".join(out), glob, script=True)
 
 
@@ -25330,8 +25356,9 @@ tool "$FRONT_SH" <<'__END__'
 #   FRONT_TS_PORT    port publié sur ton réseau Tailscale (8443)
 #   FRONT_TAILSCALE  on | off
 #   FRONT_ACTIONS    on | off : off remet le front en lecture seule (plus de changement de compte)
-#   FRONT_AUTOSTART  on | off : sur macOS, « start » inscrit aussi le front à l'ouverture de ta
-#                    session ; il repart seul après un redémarrage du Mac, jusqu'à « stop » (on)
+#   FRONT_AUTOSTART  on | off : « start » inscrit aussi le front à l'ouverture de ta session
+#                    (launchd sur macOS, unit systemd utilisateur sous Linux) ; il repart seul
+#                    après un redémarrage, jusqu'à « stop » (on)
 # Ce script n'ajoute et ne retire que SA publication Tailscale ; il ne touche jamais aux autres.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -25352,6 +25379,9 @@ AUTO="${FRONT_AUTOSTART:-on}"
 export FRONT_ACTIONS="${FRONT_ACTIONS:-on}"
 LABEL="com.claude-coord.front"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UNIT="$LABEL.service"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNITFILE="$UNIT_DIR/$UNIT"
 # Priorité normale : en « Background », macOS bride le front et tout ce qu'il lance (claude agents passait
 # de 0,2 s à 2 à 20 s sur un Mac chargé). Une inscription plus ancienne est refaite par « restart », ou par
 # « start » quand le front ne répond pas ; sinon « start » la corrige sur disque, sans interrompre le front.
@@ -25371,19 +25401,48 @@ fi
 
 running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
+has_systemd() { [ "$(uname)" = "Linux" ] && command -v systemctl >/dev/null 2>&1; }
 # The registration at login is shared by every front of this user (same label). Only the real front, on the data
 # folder of the system's user directory (not HOME, which a test can change), registers or touches it. A front on
 # another folder (HELIE_DATA: a test, a sandbox) runs as a plain process: what it launches inherits HELIE_DATA, and
 # it can neither restart nor stop the real one. Same rule as the accounts (accounts.unsafe_for_writes).
 REAL_FRONT="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)/.claude-coord/_front"
 own_data() { [ "$(cd "$FRONT" 2>/dev/null && pwd -P)" = "$(cd "$REAL_FRONT" 2>/dev/null && pwd -P)" ]; }
-can_autostart() { [ "$AUTO" = "on" ] && has_launchd && own_data; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+can_autostart() { [ "$AUTO" = "on" ] && { has_launchd || has_systemd; } && own_data; }
+agent_loaded() {
+  if has_launchd; then
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+  elif has_systemd; then
+    systemctl --user is-active "$UNIT" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
 # L'inscription existante lance-t-elle bien CE script ? On ne touche jamais à celle d'une autre installation.
 # Les chemins sont comparés une fois résolus : le script est souvent appelé par un lien (~/.claude-coord/_bin
 # vers le dépôt) alors que l'inscription nomme le dépôt, ou l'inverse. Inscription illisible : comparaison du texte.
 agent_ours() {
   own_data || return 1
+  if has_systemd; then
+    [ -f "$UNITFILE" ] || return 1
+    local rc=0
+    python3 - "$UNITFILE" "$BIN/front.sh" <<'__PY__' || rc=$?
+import os, shlex, sys
+try:
+    args = []
+    with open(sys.argv[1], encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("ExecStart="):
+                args = shlex.split(line.split("=", 1)[1])
+                break
+except Exception:
+    sys.exit(2)
+me = os.path.realpath(sys.argv[2])
+sys.exit(0 if any(os.path.realpath(a) == me for a in args) else 1)
+__PY__
+    if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$UNITFILE"; return; fi
+    return "$rc"
+  fi
   [ -f "$PLIST" ] || return 1
   local rc=0
   python3 - "$PLIST" "$BIN/front.sh" <<'__PY__' || rc=$?
@@ -25399,7 +25458,10 @@ __PY__
   if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$PLIST"; return; fi
   return "$rc"
 }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_foreign() {
+  if has_systemd; then [ -f "$UNITFILE" ] && ! agent_ours
+  else [ -f "$PLIST" ] && ! agent_ours; fi
+}
 wait_answers() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if answers; then return 0; fi
@@ -25428,6 +25490,112 @@ data = {
 with open(plist, "wb") as f:
     plistlib.dump(data, f)
 __PY__
+}
+write_unit_to() { # $1 : le fichier de l'unit à écrire (l'inscription systemd, pendant de la plist)
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$BIN" "$LOG" "$PATH" "${LANG:-en_US.UTF-8}" <<'__PY__'
+import os, sys
+target, bindir, log, path, lang = sys.argv[1:6]
+
+def esc(v):  # « % » ouvre un spécificateur systemd : il s'écrit doublé
+    return v.replace("%", "%%")
+
+def arg(v):
+    v = esc(v)
+    if any(c in v for c in ' \t"'):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return v
+
+lines = [
+    "[Unit]",
+    "Description=Helie tracking front",
+    "After=network.target",
+    "",
+    "[Service]",
+    "ExecStart=" + " ".join(arg(a) for a in ("/bin/bash", bindir + "/front.sh", "run")),
+    "Environment=PATH=" + esc(path),
+    "Environment=LANG=" + esc(lang),
+    "Environment=PYTHONIOENCODING=utf-8",
+    "Restart=always",
+    "RestartSec=30",
+    "StandardOutput=append:" + esc(log),
+    "StandardError=append:" + esc(log),
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+]
+tmp = target + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+os.replace(tmp, target)
+__PY__
+}
+write_unit() { write_unit_to "$UNITFILE"; }
+write_registration() {
+  if has_systemd; then write_unit; else write_plist; fi
+}
+registration_current() { # l'inscription sur disque est-elle déjà celle de cette version ?
+  if has_systemd; then
+    # Comme fix_plist garde le PATH retenu, la comparaison ignore les lignes Environment= : seul
+    # le reste (ExecStart, redémarrage, journal) dit si l'inscription est de cette version.
+    local tmp
+    tmp="$(mktemp)"
+    if write_unit_to "$tmp"; then
+      python3 - "$tmp" "$UNITFILE" <<'__PY__'
+import sys
+def kept(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [l for l in f if not l.startswith("Environment=")]
+    except OSError:
+        return None
+sys.exit(0 if kept(sys.argv[1]) == kept(sys.argv[2]) else 1)
+__PY__
+      local rc=$?
+      rm -f "$tmp"
+      return "$rc"
+    fi
+    rm -f "$tmp"
+    return 1
+  fi
+  plist_current
+}
+fix_registration() { # met l'inscription sur disque à jour, sans redémarrer le front en cours
+  if has_systemd; then
+    write_unit || return 1
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    return 0
+  fi
+  fix_plist
+}
+load_agent() { # charge l'inscription et démarre le front avec elle
+  if has_launchd; then
+    local _try
+    for _try in 1 2 3 4; do
+      if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then return 0; fi
+      sleep 2
+    done
+    return 1
+  elif has_systemd; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || return 1
+    systemctl --user enable --now "$UNIT" >/dev/null 2>&1 || systemctl --user start "$UNIT" >/dev/null 2>&1 || return 1
+    agent_loaded
+    return $?
+  fi
+  return 1
+}
+unload_agent() {
+  if has_launchd; then
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  elif has_systemd; then
+    systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+  fi
+}
+remove_registration() { # retire l'inscription (le front ne repartira plus seul)
+  unload_agent
+  rm -f "$PLIST" "$UNITFILE"
+  if has_systemd; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
 }
 plist_current() { # l'inscription, sur disque et chargée, a-t-elle la priorité de cette version ?
   local loaded
@@ -25481,6 +25649,13 @@ sys.exit(r.returncode)
 __PY__
 }
 wake_agent() { # relance le front inscrit ; si son inscription date d'avant la priorité normale, la refait
+  if has_systemd; then
+    # Relancé par le front lui-même, ce restart le tue en route : le travail est déjà confié au
+    # gestionnaire systemd, qui le mène à bout ; l'échec du client ici ne veut rien dire.
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user restart "$UNIT" >/dev/null 2>&1 || true
+    return 0
+  fi
   if plist_current || ! fix_plist; then
     launchctl kickstart -k "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
   elif reload_agent; then
@@ -25580,7 +25755,7 @@ publish() { # publie sur Tailscale si son port est libre ; échoue seulement si 
 }
 
 show() {
-  if answers; then t "Front running on this Mac: %s/" "$LOCAL"; else t "Front stopped."; fi
+  if answers; then t "Front running on this machine: %s/" "$LOCAL"; else t "Front stopped."; fi
   if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
   if [ "$USE_TS" != "on" ]; then t "Tailscale publication turned off (FRONT_TAILSCALE)."; return; fi
   read -r state url < <(ts_info)
@@ -25588,8 +25763,8 @@ show() {
     nous)       t "From your Tailscale devices: %s" "$url" ;;
     libre)      t "Not published on Tailscale yet (front.sh start does it)." ;;
     autre)      t "Tailscale port %s is already used for something else: change FRONT_TS_PORT in %s/config.env." "$TS_PORT" "$FRONT" ;;
-    hors-ligne) t "Tailscale isn't connected: the front can only be read on this Mac." ;;
-    absent)     t "Tailscale not found: the front can only be read on this Mac." ;;
+    hors-ligne) t "Tailscale isn't connected: the front can only be read on this machine." ;;
+    absent)     t "Tailscale not found: the front can only be read on this machine." ;;
   esac
 }
 
@@ -25617,24 +25792,19 @@ case "${1:-status}" in
         if ! answers; then
           wake_agent
           wait_answers_long || true
-        elif ! plist_current; then
-          fix_plist || true
+        elif ! registration_current; then
+          fix_registration || true
         fi
       fi
       if ! agent_loaded || ! agent_ours; then
         # Pas (ou plus) inscrit : on arrête une éventuelle instance simple, puis on inscrit.
         if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; sleep 1; fi
-        write_plist
-        REGISTERED=0
-        for _ in 1 2 3 4; do
-          if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-          sleep 2
-        done
-        if [ "$REGISTERED" = "1" ]; then
+        write_registration
+        if load_agent; then
           wait_answers_long || true
         else
           t "Startup registration failed: plain start, without automatic restart." >&2
-          rm -f "$PLIST"
+          remove_registration
         fi
       fi
     fi
@@ -25669,8 +25839,7 @@ case "${1:-status}" in
     ;;
   stop)
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      remove_registration
     fi
     if [ -n "$TS" ]; then
       read -r state _url < <(ts_info)
@@ -25710,9 +25879,9 @@ chmod +x "$FRONT_SH"
 
 {
   printf '# %s\n' "$(t "Settings of the tracking front (shared by all projects).")"
-  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this Mac only")"
+  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this machine only")"
   printf "FRONT_TS_PORT='8443'    # %s\n" "$(t "port published on your Tailscale network")"
-  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this Mac only")"
+  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this machine only")"
   printf "FRONT_AUTOSTART='on'    # %s\n" "$(t "on: once started, the front restarts by itself when you log in")"
   printf "FRONT_ACTIONS='on'      # %s\n" "$(t "off: read-only, the front no longer offers to switch account")"
 } | keep "$FRONT_DIR/config.env"
@@ -28170,8 +28339,9 @@ tool coord/watch.sh <<'__END__'
 # Superviseur local, sans tokens : met à jour la vue d'ensemble chaque minute, note les
 # événements, envoie les notifications, rafraîchit la carte du code et garde le Mac éveillé.
 # Usage : coord/watch.sh start | stop | status | once | run
-# Avec AUTOSTART='on' dans coord/config.env (macOS), « start » l'inscrit aussi à l'ouverture de
-# ta session : il repart seul après un redémarrage du Mac, jusqu'à ce que tu fasses « stop ».
+# Avec AUTOSTART='on' dans coord/config.env, « start » l'inscrit aussi à l'ouverture de ta
+# session (launchd sur macOS, unit systemd utilisateur sous Linux) : il repart seul après un
+# redémarrage, jusqu'à ce que tu fasses « stop ».
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -28183,15 +28353,33 @@ PIDFILE="$COORD_DIR/watch.pid"
 LOG="$COORD_DIR/watch.log"
 LABEL="com.claude-coord.watch.$(printf '%s' "${PROJECT_NAME:-projet}" | tr -c 'A-Za-z0-9._-' '-')"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UNIT="$LABEL.service"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNITFILE="$UNIT_DIR/$UNIT"
 DOMAIN="gui/$(id -u)"
 
 running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
-can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && has_launchd; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+has_systemd() { [ "$(uname)" = "Linux" ] && command -v systemctl >/dev/null 2>&1; }
+can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && { has_launchd || has_systemd; }; }
+agent_loaded() {
+  if has_launchd; then
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+  elif has_systemd; then
+    systemctl --user is-active "$UNIT" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
 # L'inscription existante lance-t-elle bien CE projet ? On ne touche jamais à celle d'un autre.
-agent_ours() { [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"; }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_ours() {
+  if has_systemd; then [ -f "$UNITFILE" ] && grep -q -F "$ROOT/coord/watch.sh" "$UNITFILE"
+  else [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"; fi
+}
+agent_foreign() {
+  if has_systemd; then [ -f "$UNITFILE" ] && ! agent_ours
+  else [ -f "$PLIST" ] && ! agent_ours; fi
+}
 wait_running() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if running; then return 0; fi
@@ -28220,6 +28408,79 @@ data = {
 with open(plist, "wb") as f:
     plistlib.dump(data, f)
 __PY__
+}
+
+write_unit() { # inscription systemd à l'ouverture de session, pendant de la plist (le PATH retenu est celui du terminal qui lance « start »)
+  mkdir -p "$UNIT_DIR"
+  python3 - "$UNITFILE" "$ROOT" "$LOG" "$PATH" "${LANG:-en_US.UTF-8}" <<'__PY__'
+import os, sys
+unitfile, root, log, path, lang = sys.argv[1:6]
+
+def esc(v):  # « % » ouvre un spécificateur systemd : il s'écrit doublé
+    return v.replace("%", "%%")
+
+def arg(v):
+    v = esc(v)
+    if any(c in v for c in ' \t"'):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return v
+
+lines = [
+    "[Unit]",
+    "Description=Helie supervisor",
+    "After=network.target",
+    "",
+    "[Service]",
+    "ExecStart=" + " ".join(arg(a) for a in ("/bin/bash", root + "/coord/watch.sh", "run")),
+    "WorkingDirectory=" + esc(root),
+    "Environment=PATH=" + esc(path),
+    "Environment=LANG=" + esc(lang),
+    "Environment=PYTHONIOENCODING=utf-8",
+    "Restart=always",
+    "RestartSec=30",
+    "StandardOutput=append:" + esc(log),
+    "StandardError=append:" + esc(log),
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+]
+tmp = unitfile + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+os.replace(tmp, unitfile)
+__PY__
+}
+write_registration() {
+  if has_systemd; then write_unit; else write_plist; fi
+}
+load_agent() { # charge l'inscription et démarre le superviseur avec elle
+  if has_launchd; then
+    local _try
+    for _try in 1 2 3 4; do
+      if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then return 0; fi
+      sleep 2
+    done
+    return 1
+  elif has_systemd; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || return 1
+    systemctl --user enable --now "$UNIT" >/dev/null 2>&1 || systemctl --user start "$UNIT" >/dev/null 2>&1 || return 1
+    agent_loaded
+    return $?
+  fi
+  return 1
+}
+unload_agent() {
+  if has_launchd; then
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  elif has_systemd; then
+    systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+  fi
+}
+remove_registration() { # retire l'inscription (le superviseur ne repartira plus seul)
+  unload_agent
+  rm -f "$PLIST" "$UNITFILE"
+  if has_systemd; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
 }
 
 # Inscrit par une version précédente en « Background » ? macOS bridait alors le superviseur et ce qu'il lance
@@ -28267,10 +28528,10 @@ case "${1:-start}" in
       t "Give it a distinct name (PROJECT_NAME in coord/config.env) to register it too." >&2
       AUTOSTART=off
     fi
-    if running && can_autostart && agent_loaded && agent_ours && registered_background; then
+    if running && can_autostart && has_launchd && agent_loaded && agent_ours && registered_background; then
       # Inscrit en « Background » : on le retire, puis on le réinscrit en priorité normale ci-dessous. Il repart
       # aussitôt et ne perd rien (chaque passage relit tout).
-      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      unload_agent
       for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
         if ! agent_loaded && ! running; then break; fi
         sleep 0.25
@@ -28284,19 +28545,13 @@ case "${1:-start}" in
     if running; then
       t "Supervisor already running (PID %s)." "$(cat "$PIDFILE")"
     elif can_autostart; then
-      write_plist
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; sleep 1; fi
-      REGISTERED=0
-      for _ in 1 2 3 4; do
-        if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-        sleep 2
-      done
-      if [ "$REGISTERED" = "1" ] && { wait_running || wait_running; }; then
+      write_registration
+      if agent_loaded; then unload_agent; sleep 1; fi
+      if load_agent && { wait_running || wait_running; }; then
         t "Supervisor started (PID %s). It will restart on its own when you log in, until coord/watch.sh stop." "$(cat "$PIDFILE")"
       else
         t "Startup registration failed: plain launch." >&2
-        launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-        rm -f "$PLIST"
+        remove_registration
         detached_run
         t "Supervisor started (PID %s)." "$!"
       fi
@@ -28314,8 +28569,7 @@ case "${1:-start}" in
     WAS=0
     if running; then WAS=1; fi
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      remove_registration
     fi
     if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
     rm -f "$PIDFILE"
@@ -29195,7 +29449,7 @@ if [ "$FRONT_ON" = "on" ]; then
 fi
 if [ "$AUTOSTART_ON" = "on" ]; then
   t "- Once started, the supervisor and the front restart by themselves when you log in after a"
-  t "  Mac restart. The coordinator and the children, however, do not restart by themselves: run"
+  t "  restart. The coordinator and the children, however, do not restart by themselves: run"
   t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."
 fi
 t "- Without the Ollama model, knowledge search works by keywords only."

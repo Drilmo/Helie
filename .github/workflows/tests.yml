@@ -15,10 +15,11 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest, ubuntu-latest]
         # "system": the Python that ships with macOS (3.9), the one Helie runs on for most people.
         python: ["system", "3.12"]
     steps:

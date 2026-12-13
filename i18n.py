@@ -12,7 +12,7 @@ tel quel en anglais (ou tant qu'il n'a pas de traduction). Chaque autre langue a
 
 La langue : HELIE_LANG (fr ou en) s'il est donné ; sinon le fichier « lang » des données du front
 (HELIE_DATA/lang, ou ~/.claude-coord/_front/lang), écrit par l'installeur et par le front ; sinon la langue du
-Mac (le français s'il est la première langue préférée) ; sinon l'anglais. Le fichier est relu au plus toutes les
+système (sur macOS la première langue préférée, sous Linux LANG et ses voisins) ; sinon l'anglais. Le fichier est relu au plus toutes les
 dix secondes : un changement fait depuis le front gagne aussi les autres programmes (superviseur, scripts).
 Helie s'appelait Orbite : ORBITE_LANG et ORBITE_DATA sont encore lus quand HELIE_LANG et HELIE_DATA manquent.
 
@@ -22,6 +22,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -45,19 +46,27 @@ def lang_file():
     return os.path.join(data_dir(), "lang")
 
 
-def _mac_lang():
-    """La première langue préférée du Mac, lue une fois ; launchd donne LANG=en_US au front, inutilisable ici."""
+def _os_lang():
+    """La langue du système, lue une fois. Sur macOS, la première langue préférée (launchd donne
+    LANG=en_US au front, inutilisable ici) ; sous Linux, LANGUAGE puis LC_ALL puis LANG."""
     if _state["mac"] is None:
         found = ""
-        try:
-            out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, timeout=5).stdout
-            for part in out.decode("utf-8", "replace").replace("(", " ").replace(")", " ").split(","):
-                code = part.strip().strip('"').lower()
+        if sys.platform.startswith("linux"):
+            for var in ("LANGUAGE", "LC_ALL", "LANG"):
+                code = (os.environ.get(var) or "").split(":")[0].split(".")[0].split("_")[0].strip().lower()
                 if code:
                     found = code[:2]
                     break
-        except (OSError, subprocess.SubprocessError):
-            pass
+        else:
+            try:
+                out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, timeout=5).stdout
+                for part in out.decode("utf-8", "replace").replace("(", " ").replace(")", " ").split(","):
+                    code = part.strip().strip('"').lower()
+                    if code:
+                        found = code[:2]
+                        break
+            except (OSError, subprocess.SubprocessError):
+                pass
         _state["mac"] = found
     return _state["mac"]
 
@@ -73,7 +82,7 @@ def _resolve():
             return code
     except OSError:
         pass
-    return "fr" if _mac_lang() == "fr" else "en"
+    return "fr" if _os_lang() == "fr" else "en"
 
 
 def lang():

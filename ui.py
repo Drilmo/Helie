@@ -7256,10 +7256,10 @@ def notifications(cfg, token, glob, note="", error="", push=None):
     out.append('<section class="bloc" id="imessage"><h2 class="bloc-titre">%s</h2>'
                '<details class="avance panneau"%s><summary class="ligne va">%s<span class="ligne-titre">'
                '%s</span>%s</summary>'
-               % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this Mac"),
+               % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this machine"),
                   ic("chevron", "va-signe")))
     out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>'
-               % _("The message goes from the Messages app on this Mac to the number or address you give here: your own."))
+               % _("The message goes from the Messages app on this machine to the number or address you give here: your own."))
     state = (_("On, sending to %s.") % e(mask_handle(to))) if on else (_("Off.") if to else _("Not set up yet."))
     out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>' % state)
     out.append('<form method="post" action="/notifications" style="margin-top:var(--e5)"><input type="hidden" name="token" value="%s">'
@@ -7275,7 +7275,7 @@ def notifications(cfg, token, glob, note="", error="", push=None):
                    % post_button("/notifications", _("Turn off iMessage"), token, (("action", "desactiver"),), "lien-discret"))  # i18n-ok : valeur de formulaire
     out.append('<p class="pied" style="padding-left:0;margin-top:var(--e4)">%s</p></details></section>'
                % _("The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, "
-                   "once. Messages must be signed in to iMessage on this Mac."))
+                   "once. Messages must be signed in to iMessage on this machine."))
     return page(_("Notifications"), "\n".join(out), glob, script=True)
 
 
