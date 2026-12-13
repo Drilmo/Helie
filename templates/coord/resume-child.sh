@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Redémarre la session d'un enfant qui ne tourne plus. Une session sans processus
+# n'est plus joignable par message : c'est la seule façon de la relancer.
+#   - enfant arrêté en cours de tâche : il reprend là où il en était, sans refaire
+#     les étapes déjà terminées du workflow ;
+#   - enfant terminé puis endormi (Claude Code arrête le processus d'une session
+#     inactive au bout d'une heure environ) : il se réveille et attend ton message.
+# Usage : coord/resume-child.sh <nom>      réveille cet enfant s'il ne tourne plus, terminé ou non (un enfant en pause
+#                                          le reste : le réveiller pour lui écrire n'est pas le relancer)
+#         coord/resume-child.sh --all      relance seulement les enfants arrêtés en cours de tâche, sauf ceux en pause
+#         coord/resume-child.sh --paused   relance les enfants mis en pause par une pause du projet : réveille ceux dont
+#                                          la session ne tourne plus, puis liste ceux à qui envoyer le message de reprise
+#                                          (« La pause est levée : reprends ta tâche là où tu l'as laissée. »). Leur
+#                                          marque « en pause » tombe quand le suivi voit ce message dans leur conversation.
+#                                          Si le mode du projet a changé, l'enfant repart dans une copie, dans le nouveau
+#                                          mode, avec ce message. Un enfant encore au travail sera relancé à la fin de
+#                                          son tour (événement resume_due).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+# shellcheck source=/dev/null
+source coord/config.env
+# shellcheck source=/dev/null
+. "$ROOT/coord/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+
+if [ -e "$COORD_DIR/PAUSED" ]; then
+  t "Project paused: nothing is resumed. Lift the pause with coord/resume.sh." >&2
+  exit 1
+fi
+WHO="${1:?usage: coord/resume-child.sh <name> | --all | --paused}"
+ONLY=""
+PAUSED_MODE=0
+case "$WHO" in
+  --all) ;;
+  --paused) PAUSED_MODE=1 ;;
+  *) ONLY="$WHO" ;;
+esac
+RESUME_TEXT="$(t "The pause is lifted: pick your task back up where you left off.")"
+
+list_children() {
+  # shellcheck disable=SC2086
+  claude agents --json --all 2>/dev/null | python3 coord/child-sessions.py "$COORD_DIR" "$ROOT" $ONLY
+}
+
+if [ "$PAUSED_MODE" = "1" ]; then
+  HAVE=0
+  for m in "$COORD_DIR"/children/*/PAUSED; do
+    if [ -e "$m" ]; then HAVE=1; fi
+  done
+  if [ "$HAVE" = "0" ]; then
+    t "No child is paused."
+    exit 0
+  fi
+fi
+
+FOUND=0
+RESPAWNED=0
+TO_MESSAGE=""
+DIRECT=""
+BUSY=""
+FAILED=""
+WANT="${CHILD_PERMISSION_MODE:-auto}"
+while read -r id state status _sid name; do
+  [ -n "$id" ] || continue
+  KID="$COORD_DIR/children/$name"
+  HAD="$(cat "$KID/MODE" 2>/dev/null || echo "$WANT")"
+  if [ "$PAUSED_MODE" = "1" ]; then
+    # --paused ne regarde que les enfants en pause. La demande de relance est notée : « coord », elle vient de toi ;
+    # « coord-wait », elle attend la fin de son tour.
+    [ -e "$KID/PAUSED" ] || continue
+    if [ "$state" = "blocked" ] || { [ "$state" = "working" ] && [ "$status" = "busy" ]; }; then
+      # Encore dans le tour commencé avant la pause, ou en attente d'une réponse : il sera relancé à la fin de ce tour,
+      # quand le suivi enverra l'événement resume_due.
+      echo coord-wait > "$KID/RESUMING"
+      BUSY="${BUSY:+$BUSY, }$name"
+      continue
+    fi
+    echo coord > "$KID/RESUMING"
+    if [ "$HAD" != "$WANT" ]; then
+      # Le mode du projet a changé depuis son lancement : il repart dans une copie, dans le nouveau mode, avec le
+      # message de reprise lui-même. Même une session encore ouverte : elle tourne dans l'ancien mode.
+      t "resuming %s (%s) in mode %s" "$name" "$id" "$WANT"
+      if coord/relaunch-child.sh "$name" --paused >/dev/null 2>&1; then
+        RESPAWNED=1; DIRECT="${DIRECT:+$DIRECT, }$name"
+      else
+        rm -f "$KID/RESUMING"; FAILED="${FAILED:+$FAILED, }$name"
+      fi
+    elif [ "$state" = "stopped" ] || [ "$state" = "failed" ] || [ "$status" = "-" ]; then
+      t "resuming %s (%s)" "$name" "$id"
+      if claude respawn "$id" >/dev/null 2>&1; then
+        RESPAWNED=1; TO_MESSAGE="${TO_MESSAGE:+$TO_MESSAGE, }$name"
+      else
+        rm -f "$KID/RESUMING"; FAILED="${FAILED:+$FAILED, }$name"
+      fi
+    else
+      TO_MESSAGE="${TO_MESSAGE:+$TO_MESSAGE, }$name"
+    fi
+    continue
+  fi
+  FOUND=1
+  WAKE=0
+  case "$state" in
+    stopped|failed)
+      WAKE=1
+      # Avec --all, un enfant arrêté alors qu'il avait fini sa tâche n'est pas relancé.
+      if [ -z "$ONLY" ] && [ -e "$KID/DONE" ]; then WAKE=0; fi
+      # Avec --all, un enfant en pause n'est pas relancé non plus : une limite d'usage levée ou un changement de
+      # compte ne doit pas reprendre ce que tu as mis en pause. Seul --paused le relance.
+      if [ -z "$ONLY" ] && [ -e "$KID/PAUSED" ]; then WAKE=0; fi ;;
+    *) if [ -n "$ONLY" ] && [ "$status" = "-" ]; then WAKE=1; fi ;;
+  esac
+  if [ "$WAKE" = "1" ]; then
+    t "resuming %s (%s)" "$name" "$id"
+    if [ "$HAD" != "$WANT" ]; then
+      # Le mode du projet a changé depuis son lancement : un simple redémarrage garderait l'ancien.
+      if [ "$state" = "done" ]; then
+        MSG="$(t "Your session has just been relaunched in another permission mode. Do nothing for now: wait for the coordinator's message.")"
+        if coord/relaunch-child.sh "$name" "$MSG" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+      else
+        if coord/relaunch-child.sh "$name" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+      fi
+    elif claude respawn "$id" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+  fi
+done < <(list_children)
+if [ "$FOUND" = "0" ] && [ "$PAUSED_MODE" = "0" ]; then
+  if [ -n "$ONLY" ]; then t "No child session found for %s." "$ONLY" >&2; else t "No child session found." >&2; fi
+  exit 1
+fi
+
+# Une session relancée reprend parfois seule, parfois elle attend un message : on regarde.
+if [ "$RESPAWNED" = "1" ]; then sleep 10; fi
+t "Status:"
+while read -r id state status _sid name; do
+  [ -n "$id" ] || continue
+  if [ -e "$COORD_DIR/children/$name/PAUSED" ]; then
+    if [ -e "$COORD_DIR/children/$name/RESUMING" ]; then
+      t "- %s: paused, resume requested" "$name"
+    else
+      t "- %s: paused, not to be resumed without “resume” (then: coord/resume-child.sh --paused)" "$name"
+    fi
+    continue
+  fi
+  case "$state/$status" in
+    done/-)       t "- %s: finished, asleep (to write to it: coord/resume-child.sh %s)" "$name" "$name" ;;
+    done/*)       t "- %s: finished, reachable by message" "$name" ;;
+    blocked/*)    t "- %s: blocked on a request (see coord/child-log.sh %s)" "$name" "$name" ;;
+    working/busy) t "- %s: working" "$name" ;;
+    working/-)    t "- %s: no longer running" "$name" ;;
+    working/*)    t "- %s: open but idle -> send it the resume message" "$name" ;;
+    stopped/*)    t "- %s: stopped" "$name" ;;
+    failed/*)     t "- %s: failed" "$name" ;;
+    *)            t "- %s: %s" "$name" "$state" ;;
+  esac
+done < <(list_children)
+if [ -n "$DIRECT" ]; then
+  t "Relaunched in the new mode, with the resume message: %s (nothing to send them)." "$DIRECT"
+fi
+if [ -n "$FAILED" ]; then
+  t "Cannot resume: %s. They stay paused: retry coord/resume-child.sh --paused in a moment, or look at coord/child-log.sh <name>." "$FAILED"
+fi
+if [ -n "$BUSY" ]; then
+  t "Still working or waiting for an answer: %s. Their resume is noted: when one has finished its turn, the resume_due event will tell you to relaunch it (coord/resume-child.sh --paused, then the resume message)." "$BUSY"
+fi
+if [ -n "$TO_MESSAGE" ]; then
+  t "To resume with a message: %s. Send each one a message that starts with “%s”" "$TO_MESSAGE" "$RESUME_TEXT"
+elif [ "$PAUSED_MODE" = "1" ] && [ -z "$DIRECT" ] && [ -z "$BUSY" ] && [ -z "$FAILED" ]; then
+  t "No paused child has a session to resume: the supervisor will remove their mark."
+fi

@@ -147,7 +147,8 @@ cd ~/Code/mon-produit                     # …ou un dossier dont les sous-dossi
 bash ~/Helie/install-coordinator.sh       # projet multi-dépôts : agents dans ~/.claude
 ```
 
-L'installeur se suffit à lui-même : il contient tous les programmes d'Helie. Le relancer met l'installation à
+L'installeur lit les programmes et les modèles d'Helie dans le dossier que tu as cloné : garde-le, et lance
+`~/Helie/install-coordinator.sh` depuis le dossier de ton projet. Le relancer met l'installation à
 jour : les programmes sont remplacés, les fichiers que tu remplis toi-même ne sont jamais touchés, et quand tes
 réglages, tes agents ou ton workflow diffèrent de la nouvelle version, elle est posée à côté (`.new`), pour que tu
 compares. Une fois le front lancé, tu peux aussi y ajouter tes projets.
@@ -188,7 +189,7 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `<projet>/coord/` | les commandes du projet (`start-coordinator.sh`, `front.sh`, `watch.sh`…) |
 | `<projet>/.claude/` ou `~/.claude/` | les agents et le workflow des sessions |
 | `~/.claude-coord/<projet>/` | la coordination : plan, enfants, mémoire, connaissances, journal |
-| `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques… |
+| `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques…, et une copie de l'installeur avec ses fichiers, que le front lance pour ajouter un projet |
 | `~/.claude-coord/_front/` | les données du front (ou le dossier `HELIE_DATA`) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
 

@@ -803,11 +803,10 @@ class TestEventMessage(Base):
         self.assertNotIn("Lancements", self.msg())
 
 
-def _heredoc(head):
-    """Le corps d'un heredoc de install-coordinator.sh (jusqu'à la ligne __END__)."""
-    lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
-    i = lines.index(head)
-    return "\n".join(lines[i + 1:lines.index("__END__", i + 1)]) + "\n"
+def _template(rel):
+    """Un fichier que l'installeur écrit dans chaque projet (templates/coord/…, templates/agents/…)."""
+    with open(os.path.join(ROOT, "templates", rel), encoding="utf-8") as f:
+        return f.read()
 
 
 def _plain(h):
@@ -961,7 +960,7 @@ class TestRender(unittest.TestCase):
 class TestOverviewAndRule(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.src = _heredoc("tool coord/overview.py <<'__END__'")
+        cls.src = _template("coord/overview.py")
 
     def load(self):
         ns = {"__name__": "overview_test"}
@@ -1003,7 +1002,7 @@ class TestOverviewAndRule(unittest.TestCase):
             self.assertEqual(got["can_launch"], 1)
 
     def test_coordinator_rule(self):
-        text = _heredoc("put \"$AGENTS_DIR/coordinator.md\" <<'__END__'")
+        text = _template("agents/coordinator.md")
         self.assertIn("read `launch` in `<COORD_DIR>/overview.json`", text)
         self.assertIn("`can_launch`", text)
         self.assertIn("Never launch more than `can_launch`", text)
@@ -1176,7 +1175,7 @@ class TestTexts(Cases):
         self.assertIn("La règle des 80 % s'applique en attendant.", _plain(ui.marge_section(c, False, "", NOW)))
 
     def test_f6_f7_rule_text(self):
-        text = _heredoc("put \"$AGENTS_DIR/coordinator.md\" <<'__END__'")
+        text = _template("agents/coordinator.md")
         self.assertIn("If `launch` is missing or null, or if its `can_launch` is null, apply the old rule", text)
         self.assertIn("`can_launch` counts the children launched up to `at`: subtract those you have launched since.", text)
 
@@ -1305,7 +1304,7 @@ class TestRace(Base):
 class TestOverviewFuture(unittest.TestCase):
     def test_f8_slightly_future_at_is_accepted(self):
         ns = {"__name__": "overview_test"}
-        exec(compile(_heredoc("tool coord/overview.py <<'__END__'"), "overview.py", "exec"), ns)
+        exec(compile(_template("coord/overview.py"), "overview.py", "exec"), ns)
         with tempfile.TemporaryDirectory() as d:
             now = time.time()
             for delta, ok in ((5, True), (119, True), (200, False)):

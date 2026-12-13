@@ -146,7 +146,8 @@ cd ~/Code/my-product                      # …or a folder whose subfolders are 
 bash ~/Helie/install-coordinator.sh       # multi-repository project: agents in ~/.claude
 ```
 
-The installer is self-contained: it carries every Helie program. Running it again updates the installation: the
+The installer reads Helie's programs and templates from the folder you cloned: keep it, and run
+`~/Helie/install-coordinator.sh` from your project's folder. Running it again updates the installation: the
 programs are replaced, the files you fill in yourself are never touched, and when your settings, agents or workflow
 differ from the new version, it is written next to them (`.new`) so that you can compare. Once the front runs, you
 can also add projects from it.
@@ -187,7 +188,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `<project>/coord/` | the project's commands (`start-coordinator.sh`, `front.sh`, `watch.sh`…) |
 | `<project>/.claude/` or `~/.claude/` | the sessions' agents and workflow |
 | `~/.claude-coord/<project>/` | the coordination: plan, children, memory, knowledge, log |
-| `~/.claude-coord/_bin/` | the shared programs: front, search, statistics… |
+| `~/.claude-coord/_bin/` | the shared programs: front, search, statistics…, and a copy of the installer with its files, which the front runs to add a project |
 | `~/.claude-coord/_front/` | the front's data (or the `HELIE_DATA` folder) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | automatic start of the front and of the supervisor, written when they first start |
 

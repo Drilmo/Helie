@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Superviseur local, sans tokens : met à jour la vue d'ensemble chaque minute, note les
+# événements, envoie les notifications, rafraîchit la carte du code et garde le Mac éveillé.
+# Usage : coord/watch.sh start | stop | status | once | run
+# Avec AUTOSTART='on' dans coord/config.env (macOS), « start » l'inscrit aussi à l'ouverture de
+# ta session : il repart seul après un redémarrage du Mac, jusqu'à ce que tu fasses « stop ».
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+# shellcheck source=/dev/null
+source coord/config.env
+# shellcheck source=/dev/null
+. "$ROOT/coord/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+PIDFILE="$COORD_DIR/watch.pid"
+LOG="$COORD_DIR/watch.log"
+LABEL="com.claude-coord.watch.$(printf '%s' "${PROJECT_NAME:-projet}" | tr -c 'A-Za-z0-9._-' '-')"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
+can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && has_launchd; }
+agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+# L'inscription existante lance-t-elle bien CE projet ? On ne touche jamais à celle d'un autre.
+agent_ours() { [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"; }
+agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+wait_running() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if running; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
+
+write_plist() { # inscription à l'ouverture de session (le PATH retenu est celui du terminal qui lance « start »)
+  mkdir -p "$HOME/Library/LaunchAgents"
+  python3 - "$PLIST" "$LABEL" "$ROOT" "$LOG" "$PATH" <<'__PY__'
+import plistlib, sys
+plist, label, root, log, path = sys.argv[1:6]
+data = {
+    "Label": label,
+    "ProgramArguments": ["/bin/bash", root + "/coord/watch.sh", "run"],
+    "WorkingDirectory": root,
+    "EnvironmentVariables": {"PATH": path, "LANG": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8"},
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "ThrottleInterval": 30,
+    "ProcessType": "Standard",
+    "StandardOutPath": log,
+    "StandardErrorPath": log,
+}
+with open(plist, "wb") as f:
+    plistlib.dump(data, f)
+__PY__
+}
+
+# Inscrit par une version précédente en « Background » ? macOS bridait alors le superviseur et ce qu'il lance
+# (claude agents, git, gh) : quelques secondes par appel sur un Mac chargé, au lieu d'une fraction.
+registered_background() {
+  local loaded
+  loaded="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null || true)"
+  case "$loaded" in *"spawn type = background"*) return 0 ;; esac
+  return 1
+}
+
+detached_run() { # sans inscription : la boucle part dans sa propre session, pour survivre à ce qui l'a lancée
+  # (lancé depuis le front, le superviseur mourait quand le front redémarrait, lors d'une mise à jour par exemple)
+  nohup python3 -c 'import os, sys
+try:
+    os.setsid()
+except OSError:
+    pass
+os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 &
+}
+
+case "${1:-start}" in
+  once)
+    exec python3 "$ROOT/coord/overview.py" "$ROOT"
+    ;;
+  run)
+    echo $$ > "$PIDFILE"
+    # Empêche la mise en veille tant que le superviseur tourne (macOS).
+    if command -v caffeinate >/dev/null 2>&1; then caffeinate -i -w $$ & fi
+    n=0
+    while :; do
+      python3 "$ROOT/coord/overview.py" "$ROOT" >> "$LOG" 2>&1 || true
+      # Carte du code : au démarrage, puis toutes les 30 boucles. Elle se refait à part, sans retenir la boucle :
+      # sur un gros dépôt elle prend plusieurs minutes, pendant lesquelles plus rien ne serait suivi.
+      if [ $((n % 30)) -eq 0 ] && command -v graphify >/dev/null 2>&1; then
+        ( nice -n 10 coord/graph.sh update >> "$LOG" 2>&1 || true ) &
+      fi
+      n=$((n + 1))
+      sleep "${WATCH_INTERVAL:-60}"
+    done
+    ;;
+  start)
+    if agent_foreign; then
+      t "Another project with the same name is already registered at startup: this one is started without registration." >&2
+      t "Give it a distinct name (PROJECT_NAME in coord/config.env) to register it too." >&2
+      AUTOSTART=off
+    fi
+    if running && can_autostart && agent_loaded && agent_ours && registered_background; then
+      # Inscrit en « Background » : on le retire, puis on le réinscrit en priorité normale ci-dessous. Il repart
+      # aussitôt et ne perd rien (chaque passage relit tout).
+      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+        if ! agent_loaded && ! running; then break; fi
+        sleep 0.25
+      done
+    fi
+    if running && can_autostart && ! agent_loaded; then
+      # Il tourne sans inscription : on l'arrête pour le relancer inscrit.
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      sleep 1
+    fi
+    if running; then
+      t "Supervisor already running (PID %s)." "$(cat "$PIDFILE")"
+    elif can_autostart; then
+      write_plist
+      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; sleep 1; fi
+      REGISTERED=0
+      for _ in 1 2 3 4; do
+        if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
+        sleep 2
+      done
+      if [ "$REGISTERED" = "1" ] && { wait_running || wait_running; }; then
+        t "Supervisor started (PID %s). It will restart on its own when you log in, until coord/watch.sh stop." "$(cat "$PIDFILE")"
+      else
+        t "Startup registration failed: plain launch." >&2
+        launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+        rm -f "$PLIST"
+        detached_run
+        t "Supervisor started (PID %s)." "$!"
+      fi
+    else
+      detached_run
+      t "Supervisor started (PID %s)." "$!"
+    fi
+    t "Overview: %s" "$COORD_DIR/overview.html"
+    # Le front est commun à tous les projets : on le démarre s'il ne tourne pas, on ne l'arrête jamais d'ici.
+    if [ "${FRONT:-on}" = "on" ] && [ -x "${FRONT_SH:-}" ]; then
+      "$FRONT_SH" start || true
+    fi
+    ;;
+  stop)
+    WAS=0
+    if running; then WAS=1; fi
+    if agent_ours; then
+      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
+      rm -f "$PLIST"
+    fi
+    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+    rm -f "$PIDFILE"
+    if [ "$WAS" = "1" ]; then t "Supervisor stopped. It will not restart on its own."; else t "The supervisor was not running."; fi
+    ;;
+  status)
+    if running; then t "Supervisor running (PID %s)." "$(cat "$PIDFILE")"; else t "Supervisor stopped."; fi
+    if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
+    ;;
+  *)
+    echo "usage: coord/watch.sh start | stop | status | once | run" >&2
+    exit 1
+    ;;
+esac

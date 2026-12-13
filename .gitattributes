@@ -1,2 +1,0 @@
-# install-coordinator.sh carries copies of the Python files: keep it out of the language statistics.
-install-coordinator.sh linguist-detectable=false

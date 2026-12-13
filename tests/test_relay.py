@@ -486,12 +486,8 @@ class TestRelais(Base):
         self.assertNotIn("/<nom>/WAIT", plain)
 
     def test_n_consigne_du_coordinateur(self):
-        lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
-        i = lines.index("put \"$AGENTS_DIR/coordinator.md\" <<'__END__'") if \
-            "put \"$AGENTS_DIR/coordinator.md\" <<'__END__'" in lines else \
-            next(n for n, ln in enumerate(lines) if ln.startswith("put \"$AGENTS_DIR/coordinator.md\""))
-        j = lines.index("__END__", i + 1)
-        body = "\n".join(lines[i + 1:j])
+        with open(os.path.join(ROOT, "templates", "agents", "coordinator.md"), encoding="utf-8") as f:
+            body = f.read()
         self.assertIn("<COORD_DIR>/children/<name>/TOI", body)
         self.assertIn("  - `rappel`: the front reminds you of an event left without follow-up.", body)
         self.assertIn("There is only one reminder per event.", body)
@@ -504,9 +500,8 @@ class TestRelais(Base):
 
     def test_n2_superviseur_wait_sur_pr_ouverte_bloquee(self):
         """Une PR ouverte en conflit (ou en échec, ou refusée) ne perd pas son WAIT en silence : waits_merged part."""
-        lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
-        i = lines.index("tool coord/overview.py <<'__END__'")
-        body = "\n".join(lines[i + 1:lines.index("__END__", i + 1)])
+        with open(os.path.join(ROOT, "templates", "coord", "overview.py"), encoding="utf-8") as f:
+            body = f.read()
         k = body.index('child["waits"] = "pending"')
         block = body[k:body.index('child["waits"] = "merged"', k)]
         for cond in ('pr.get("mergeable") == "CONFLICTING"', 'pr.get("checks") == "échec"',

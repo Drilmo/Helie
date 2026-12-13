@@ -1049,7 +1049,6 @@ class TestSources(unittest.TestCase):
         with open(os.path.join(ROOT, "stats.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertNotIn("@@", src)
-        self.assertFalse([l for l in src.splitlines() if l.strip() == "__END__"])
         self.assertFalse(re.search(r"^\s*(import|from)\s+(front|ui)\b", src, re.M))
 
     def test_18_render(self):
@@ -1104,17 +1103,12 @@ class TestSources(unittest.TestCase):
             self.assertEqual(stats._lapse(276), "5 min")
 
 
-class TestCopies(unittest.TestCase):
-    def test_copies_identical(self):
-        """front.py, ui.py et stats.py sont identiques à leur copie dans install-coordinator.sh."""
+class TestInstalled(unittest.TestCase):
+    def test_installed_from_the_helie_folder(self):
+        """L'installeur installe front.py, ui.py et stats.py tels qu'ils sont dans le dossier d'Helie."""
         lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
         for name in ("front.py", "ui.py", "stats.py"):
-            head = "tool \"$FRONT_BIN_DIR/%s\" <<'__END__'" % name
-            self.assertEqual(lines.count(head), 1, name)
-            i = lines.index(head)
-            body = "\n".join(lines[i + 1:lines.index("__END__", i + 1)]) + "\n"
-            disk = open(os.path.join(ROOT, name), encoding="utf-8").read()
-            self.assertTrue(body == disk, "%s : la copie de install-coordinator.sh diffère" % name)
+            self.assertEqual(lines.count('tool "$FRONT_BIN_DIR/%s" < "$SRC/%s"' % (name, name)), 1, name)
 
 
 if __name__ == "__main__":

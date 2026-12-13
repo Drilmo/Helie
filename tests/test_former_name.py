@@ -211,18 +211,23 @@ class Installer(unittest.TestCase):
             os.remove(target + ".new")
 
     def test_new_instructions_name_both_tools(self):
-        with open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8") as f:
-            text = f.read()
+        text = ""
+        for rel in ("install-coordinator.sh", "templates/agents/coordinator.md", "templates/agents/child-lead.md",
+                    "templates/agents/planner-reviewer.md", "templates/agents/editor.md", "templates/agents/scout.md",
+                    "templates/workflows/ship-task.js") + tuple(
+                        os.path.join("templates", "coord", n) for n in sorted(os.listdir(os.path.join(ROOT, "templates", "coord")))
+                        if not n.startswith(".") and os.path.isfile(os.path.join(ROOT, "templates", "coord", n))):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                text += f.read()
         both = "(full name `mcp__helie__plan`; `mcp__orbite__plan` in a project not reinstalled since Orbite became Helie)"
         self.assertEqual(len([l for l in text.split("\n") if l.startswith("- ") and both in l]), 2)  # coordinateur et enfant
         self.assertNotIn("(full name `mcp__helie__plan`)", text)
 
     def test_plan_reminder_names_the_session_tool(self):
-        with open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8") as f:
-            lines = f.read().split("\n")
-        i = lines.index("tool coord/session-context.py <<'__END__'")
+        with open(os.path.join(ROOT, "templates", "coord", "session-context.py"), encoding="utf-8") as f:
+            code = f.read()
         ns = {"__name__": "coord_test"}
-        exec(compile("\n".join(lines[i + 1:lines.index("__END__", i + 1)]), "session-context.py", "exec"), ns)
+        exec(compile(code, "session-context.py", "exec"), ns)
         coord = tempfile.mkdtemp(prefix="helie-ancien-c-")
         os.makedirs(os.path.join(coord, "plans"))
         steps = [{"texte": "a", "etat": "en-cours"}, {"texte": "b", "etat": "a-faire"}]

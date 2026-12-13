@@ -20,7 +20,8 @@ import planning  # noqa: E402
 
 # Les programmes entièrement traduits ; chaque étape de la traduction en ajoute.
 DONE = ["planning.py", "i18n.py", "front.py", "stats.py", "memfile.py", "customview.py", "kb", "planmcp.py", "accounts.py",
-        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh"]
+        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh", "i18n.sh"]
+DONE += [p for p in i18n_check.PROGRAMS if p.startswith("templates" + os.sep)]  # the coord/ scripts
 
 
 class Catalog(unittest.TestCase):
@@ -118,12 +119,6 @@ class DataFolder(unittest.TestCase):
     """Un dossier de données autre que le défaut (HELIE_DATA à l'installation) : sa langue gagne tout ce que le projet
     lance, et front.sh parle la langue d'Helie."""
 
-    def test_mirror_identical(self):
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mirror.py"), "check", ROOT],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("i18n.sh ", r.stdout)
-
     def test_i18n_sh_exports_the_project_folder(self):
         home = tempfile.mkdtemp(prefix="helie-i18n-")
         sh = os.path.join(ROOT, "i18n.sh")
@@ -152,13 +147,11 @@ class DataFolder(unittest.TestCase):
             self.assertEqual((r.returncode, r.stderr.strip()), (1, want))
 
     def test_coord_python_takes_the_project_folder(self):
-        head = "tool coord/%s <<'__END__'"
-        lines = open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8").read().split("\n")
         other = tempfile.mkdtemp(prefix="helie-data-")
         for name in ("overview.py", "session-context.py"):
-            i = lines.index(head % name)
             ns = {"__name__": "coord_test"}
-            exec(compile("\n".join(lines[i + 1:lines.index("__END__", i + 1)]), name, "exec"), ns)
+            with open(os.path.join(ROOT, "templates", "coord", name), encoding="utf-8") as f:
+                exec(compile(f.read(), name, "exec"), ns)
             for front, given, want in ((other, None, other), (os.path.expanduser("~/.claude-coord/_front"), None, None),
                                        (other, "/tmp/donnee", "/tmp/donnee")):
                 env = {k: v for k, v in os.environ.items() if k not in ("HELIE_DATA", "ORBITE_DATA")}

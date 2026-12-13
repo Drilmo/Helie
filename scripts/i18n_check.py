@@ -13,6 +13,7 @@ le rester (une expression régulière qui lit une sortie en français, un mot de
 porte « i18n-ok » en commentaire sur sa ligne, avec la raison.
 """
 import ast
+import glob
 import json
 import os
 import re
@@ -21,8 +22,12 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CTX = "\x04"
 PROGRAMS = ["front.py", "ui.py", "stats.py", "codestats.py", "accounts.py", "autoswitch.py", "planning.py",
-            "customview.py", "memfile.py", "planmcp.py", "webpush.py", "i18n.py", "kb", "front.sh",
+            "customview.py", "memfile.py", "planmcp.py", "webpush.py", "i18n.py", "kb", "front.sh", "i18n.sh",
             "install-coordinator.sh"]
+# The coord/ scripts the installer writes into each project (bash and Python). The agents and the workflow
+# (templates/agents, templates/workflows) are instructions for the sessions, not checked here.
+PROGRAMS += sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "templates", "coord", "*"))
+                   if p.endswith((".sh", ".py")))
 # Fonctions dont des arguments sont des textes à traduire : nom -> positions des textes.
 CALLS = {"_": (0,), "N_": (0,), "form": (1, 2), "plural": (1, 2), "plural0": (1, 2), "_plural": (1, 2), "count": (1, 2)}
 OWNERS = ("ui", "i18n", "stats")  # ui.plural(…), i18n.form(…), stats._plural(…) ; mais pas "abc".count(x)
@@ -74,21 +79,17 @@ def scan(path):
     """(textes marqués [(clé, ligne)], textes français restants [(texte, ligne)], avertissements [(message, ligne)])."""
     src = open(path, encoding="utf-8").read()
     if path.endswith(".sh"):
-        return scan_installer(src, path)
+        return scan_bash(src, path)
     return scan_source(src, path)
 
 
-# L'installeur : ses blocs miroir (copies des programmes, vérifiées par mirror.py) et les consignes des agents ne
-# sont pas à vérifier ici ; ses programmes coord/*.py le sont comme des fichiers Python ; ses lignes bash le sont
-# par t "English" (voir la fonction t, écrite dans coord/i18n.sh), le français qui reste étant signalé.
-MIRROR_HEAD = re.compile(r"""^tool "\$(?:KB_BIN|FRONT_SH|FRONT_BIN_DIR/[^"]+)" <<'__END__'$""")
-AGENT_HEAD = re.compile(r"""^put "\$(?:AGENTS_DIR|WORKFLOWS_DIR)[^"]*" <<'__END__'$""")
-COORD_PY_HEAD = re.compile(r"""^tool (coord/[\w.-]+\.py) <<'__END__'$""")
+# Bash (the installer, front.sh, i18n.sh, the coord/ scripts): texts are marked by t "English" (see the t function,
+# written to coord/i18n.sh), and the French left in messages is reported.
 BASH_T = re.compile(r'(?<![\w-])t "((?:[^"\\$\x60])*)"')
 HEREDOC = re.compile(r"<<-?\s*'?([A-Za-z_]+)'?")
 # Les heredocs de code (scripts coord, Python, i18n.sh) : une ligne « # » y est un commentaire. Les autres (un modèle
 # markdown écrit par cat <<…) sont du texte montré : tout s'y vérifie, même une ligne « ## Titre ».
-CODE_HEREDOC = re.compile(r"""^(?:tool coord/[\w.-]+ |(?:IFS= )?read\b|.*\bpython3\b)""")
+CODE_HEREDOC = re.compile(r"""^(?:(?:IFS= )?read\b|.*\bpython3\b)""")
 # Un message bash entre guillemets : la liste large, la typographie française (« Nom : valeur ») et quelques mots
 # de messages sans accent (« Nom invalide. », « Front introuvable »).
 BASH_FRENCH = re.compile(FRENCH.pattern + r"| [:;?!](?:\s|$)|(?<![\w-])(?:nom|invalide|introuvable|inconnue?|erreur|"
@@ -96,31 +97,15 @@ BASH_FRENCH = re.compile(FRENCH.pattern + r"| [:;?!](?:\s|$)|(?<![\w-])(?:nom|in
 QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
 
 
-def scan_installer(src, path):
+def scan_bash(src, path):
     lines = src.split("\n")
     keys, loose, warns = [], [], []
-    skip = set()  # numéros de ligne (à partir de 1) qui ne se vérifient pas en bash
     text = set()  # lignes d'un heredoc de texte : tout s'y vérifie
     i = 0
     while i < len(lines):
         head = lines[i]
         here = HEREDOC.search(head) if "<<<" not in head else None
-        if MIRROR_HEAD.match(head) or AGENT_HEAD.match(head) or COORD_PY_HEAD.match(head):
-            end = lines.index("__END__", i + 1)
-            skip.update(range(i + 2, end + 1))
-            m = COORD_PY_HEAD.match(head)
-            if m:
-                body = "\n".join(lines[i + 1:end]) + "\n"
-                try:
-                    k, lo, wa = scan_source(body, m.group(1))
-                except SyntaxError as exc:
-                    warns.append(("%s: unreadable syntax (%s)" % (m.group(1), exc.msg), i + 1))
-                    k, lo, wa = [], [], []
-                keys += [(a, b + i + 1) for a, b in k]
-                loose += [(a, b + i + 1) for a, b in lo]
-                warns += [(a, b + i + 1) for a, b in wa]
-            i = end
-        elif here and not head.lstrip().startswith("tool coord/"):  # un script coord peut contenir ses heredocs
+        if here:
             end = next((j for j in range(i + 1, len(lines)) if lines[j].strip() == here.group(1)), i)
             if not CODE_HEREDOC.match(head.lstrip()):
                 text.update(range(i + 2, end + 1))
@@ -132,7 +117,7 @@ def scan_installer(src, path):
         return "i18n-ok" in lines[n - 1] or (above.startswith("#") and "i18n-ok" in above)
 
     for n, line in enumerate(lines, 1):
-        if n in skip or (n not in text and line.lstrip().startswith("#")):
+        if n not in text and line.lstrip().startswith("#"):
             continue
         for m in BASH_T.finditer(line):
             keys.append((m.group(1), n))

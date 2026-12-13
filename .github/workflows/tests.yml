@@ -36,11 +36,9 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
-      - name: Check the copies in the installer
-        run: $PY scripts/mirror.py check .
       - name: Check the translations
         run: $PY scripts/i18n_check.py --strict
       - name: Check the shell syntax
-        run: for f in install-coordinator.sh front.sh i18n.sh; do bash -n "$f"; done
+        run: for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done
       - name: Run the tests
         run: $PY -m unittest discover -s tests -q

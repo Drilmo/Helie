@@ -19,7 +19,7 @@ Linux would be welcome. Help wanted: if you want to try, open an issue first so 
 
 | File | Role |
 |---|---|
-| `install-coordinator.sh` | the installer; it carries a copy of each program below |
+| `install-coordinator.sh` | the installer: it puts the programs below and the files of `templates/` in place |
 | `front.py`, `ui.py` | the front's server and its pages (HTML rendered on the server, no framework) |
 | `front.sh` | start, stop and Tailscale publication of the front |
 | `stats.py`, `codestats.py` | statistics: tokens and CI, then lines of code, languages and contributors |
@@ -28,25 +28,30 @@ Linux would be welcome. Help wanted: if you want to try, open an issue first so 
 | `planning.py`, `planmcp.py`, `customview.py` | scheduled tasks, plan tool (MCP), progress view |
 | `webpush.py` | notifications (Web Push, RFC 8291 and 8292) |
 | `i18n.py`, `i18n.sh`, `locales/` | the language of every text shown to users ([docs/i18n.md](docs/i18n.md)) |
-| `scripts/` | development tools: the mirror check, the translation check and merge |
+| `templates/` | what the installer writes into each project: the `coord/` scripts, the agents and the workflow |
+| `scripts/` | development tools: the translation check and merge |
 | `tests/` | the tests (standard library `unittest`) |
 
 Many internal comments are still in French. Translating them to English is welcome, one file per pull request.
 
-## The mirror rule
+## The installer and its files
 
-Each program exists twice: its own file, and its copy embedded in `install-coordinator.sh`. The installer is
-self-contained, so the two must stay identical.
+The installer carries no copies: it reads every file it installs from its own folder, `SRC`. The list of these
+files is `HELIE_FILES`, at the top of `install-coordinator.sh`. Edit each program or template once, in its own file.
 
-After you edit a program, copy it into the installer, then check:
+To add a file that the installer writes into each project:
 
-```sh
-python3 scripts/mirror.py sync . front.py ui.py   # the files you changed
-python3 scripts/mirror.py check .                # everything must be "identical"
-```
+1. put it in `templates/` (`templates/coord/` for a project command);
+2. add it to `HELIE_FILES`;
+3. install it with `tool` (replaced at each installation) or `put` (never overwritten: if it differs, the new
+   version is written next to it, with `.new` at the end).
 
-Some programs exist only inside the installer and are edited there: `session-context.py`, the `coord/*.sh` scripts,
-`overview.py`, and others. They have no file of their own, so `scripts/mirror.py` does not know them.
+`tool` and `put` pass each file through `render`, which replaces `@@EFFORT_PLANNER@@`, `@@EFFORT_EDITOR@@`,
+`@@EFFORT_SCOUT@@` and `@@MAX_CHILDREN@@` with the profile's settings. Only the templates may contain them.
+`tests/test_installer_files.py` checks the list and the files.
+
+The front keeps a copy of the installer and of its files next to it, in `~/.claude-coord/_bin/`, and runs that
+copy when you add a project from the front.
 
 ## The text rule
 
@@ -56,7 +61,6 @@ Some programs exist only inside the installer and are edited there: `session-con
 
   ```sh
   python3 scripts/i18n_merge.py fragment.json
-  python3 scripts/mirror.py sync . locales/fr.json   # the installer carries a copy of the catalog too
   ```
 
   Never rewrite the catalog by hand with another JSON format: the merge script keeps the file format stable, and
@@ -73,10 +77,9 @@ in [docs/i18n.md](docs/i18n.md). Read it before you touch a user-facing text.
 ## Checks to run before a pull request
 
 ```sh
-python3 scripts/mirror.py check .                # everything must be "identical"
 python3 scripts/i18n_check.py --strict           # every text shown to users is translated
 python3 -m unittest discover -s tests            # no dependency
-for f in install-coordinator.sh front.sh i18n.sh; do bash -n "$f"; done  # shell syntax
+for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done  # shell syntax
 ```
 
 The last one catches shell syntax errors in the installer and in the scripts. `bash -n` checks only the first file
