@@ -1,0 +1,257 @@
+<div align="center">
+
+<img src="docs/logo.png" width="96" height="96" alt="Helie logo">
+
+# Helie
+
+**Parallel Claude Code sessions, one pull request each, one page to follow them all.**
+
+[![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
+
+[Quick start](#quick-start) · [How it works](#how-it-works) · [FAQ](#faq) · [Contributing](CONTRIBUTING.md) · [Français](README.fr.md)
+
+<img src="docs/demo-en.gif" width="100%" alt="Helie on the desktop: the opening, the home page, a project, a child's thread and the statistics">
+
+</div>
+
+## Why
+
+Claude Code is great at one task in one terminal. Run several at once and you juggle terminals, branches and
+permission prompts, and you no longer know which session is waiting for you.
+
+Helie gives each project a **coordinator** session that splits the work and launches **child** sessions in the
+background. Each child works in its own worktree, on its own branch, and opens its own pull request. A
+**supervisor** that uses no tokens keeps them going. A **local web page** shows everything and lets you answer
+the sessions from your Mac, or from your phone over Tailscale.
+
+## Quick start
+
+From the root of your project (a git repository, or a folder whose subfolders are repositories):
+
+```sh
+git clone https://github.com/Drilmo/Helie.git ~/Helie && bash ~/Helie/install-coordinator.sh
+```
+
+Before the first task:
+
+1. single-repository project: commit `.claude/agents` and `.claude/workflows`, since children work in worktrees,
+   which only see what is committed;
+2. open `claude` once in each repository and accept the trust prompt, otherwise the children do not start.
+
+Then start the coordinator and open the front:
+
+```sh
+coord/start-coordinator.sh        # the coordinator, and the supervisor with it
+open http://127.0.0.1:8765        # the front; from your phone, over Tailscale: coord/front.sh url
+```
+
+You need macOS, a recent [Claude Code](https://docs.claude.com/en/docs/claude-code) signed in to your account,
+git, the [GitHub CLI](https://cli.github.com/) and Python 3.9 or newer (the one that ships with macOS is enough).
+See [Requirements](#requirements).
+
+### A first task
+
+Open the coordinator's thread in the front and say what you want, in plain words:
+
+> Add pay in three installments to checkout, for carts between €150 and €2,000. Also fix the shipping fee
+> calculation for orders under 1 kg.
+
+The coordinator writes one task per need and launches two children. Each one explores the code, plans, edits,
+tests, has its work reviewed, then opens a pull request. When a child needs a permission or an answer, the front
+shows its request at the top of the home page and, once you have turned notifications on, notifies your phone. You
+open the child's page, answer, and the child goes on. You merge the pull requests, or let the supervisor merge those whose CI is green (`AUTO_MERGE=on`).
+
+## Features
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/phone-dark.png">
+  <img src="docs/screenshots/en/phone-light.png" alt="Helie on a phone: the home page, a project and a child's thread">
+</picture>
+
+- **One coordinator per project.** It keeps the plan, splits the work, launches the children, talks to them and
+  reviews their results. A project can live in a single repository or bring several repositories together.
+- **Children in the background.** Each one carries a task from start to finish in its own worktree, and opens a PR.
+- **A supervisor with no tokens.** It resumes sessions after a usage limit, tells you when someone is waiting for
+  you, can merge a PR whose CI is green, and cleans up after finished tasks.
+- **The front.** What is waiting for you, your projects, the thread of each session. Answer and grant permissions,
+  set the model, the effort and the parallelism. Notifications on your phone, scheduled tasks, and dictation
+  transcribed on the Mac.
+- **Statistics.** Tokens, CI, merge delays, lines of code, languages, contributors, and the usage of your Claude
+  accounts, with an automatic switch when one gets close to its limit.
+- **A project memory and a local knowledge base.** Shared by the coordinator and the children. Search combines
+  keywords (SQLite FTS5) and meaning (vectors computed locally by Ollama).
+- **In English or in French.** The front, the installer and the scripts speak both, and the sessions write to you
+  in your language.
+
+<details>
+<summary>Project statistics</summary>
+
+<img src="docs/screenshots/en/desktop-stats.png" alt="A project's statistics: pace, merge delays, quality, repositories">
+</details>
+
+*The screenshots show invented projects and data.*
+
+## How it works
+
+```mermaid
+flowchart LR
+    you(["You, on the Mac or the phone"]) <--> front["Front<br>local web page"]
+    front <--> coord["Coordinator<br>Claude Code session"]
+    coord -->|launches| c1["Child 1<br>own worktree and branch"]
+    coord -->|launches| c2["Child 2<br>own worktree and branch"]
+    c1 --> pr1["Pull request"]
+    c2 --> pr2["Pull request"]
+    sup["Supervisor<br>no tokens"] -.->|resumes, notifies, merges, cleans up| coord
+    sup -.-> c1
+    sup -.-> c2
+```
+
+Everything runs on your Mac. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
+agents and the workflow that the installer writes. The coordination (plan, tasks, memory, knowledge, log) lives in
+`~/.claude-coord/<project>/`. The front is a small Python server with no dependency, which listens on `127.0.0.1`
+and is published only on your Tailscale network.
+
+## Requirements
+
+- **macOS.** Helie is designed and tested on macOS: automatic start goes through launchd.
+- **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, recent (background sessions with `claude --bg`),
+  signed in to your account.
+- **git**, and **Python 3.9 or newer**: the one that ships with macOS is enough, there is nothing to install.
+- **[GitHub CLI](https://cli.github.com/)** (`gh`), signed in: to follow PRs and their CI, and to merge them.
+
+Optional:
+
+| Tool | For |
+|---|---|
+| [Tailscale](https://tailscale.com/) | opening the front from your other devices, on your private network |
+| [Ollama](https://ollama.com/) with `bge-m3` | search by meaning in the knowledge base |
+| [claude-swap](https://pypi.org/project/claude-swap/) (`uv tool install claude-swap`) | several Claude accounts, and switching between them |
+| [MacParakeet](https://github.com/moona3k/macparakeet) (`macparakeet-cli`) and `ffmpeg` | dictation, transcribed on the Mac |
+
+## Installation
+
+Clone this repository once, then run the installer from your project's folder:
+
+```sh
+git clone https://github.com/Drilmo/Helie.git ~/Helie
+
+cd ~/Code/my-project                      # the root of a git repository…
+bash ~/Helie/install-coordinator.sh       # agents and workflow in the repository's .claude/ (to commit)
+
+cd ~/Code/my-product                      # …or a folder whose subfolders are repositories
+bash ~/Helie/install-coordinator.sh       # multi-repository project: agents in ~/.claude
+```
+
+The installer is self-contained: it carries every Helie program. Running it again updates the installation: the
+programs are replaced, the files you fill in yourself are never touched, and when your settings, agents or workflow
+differ from the new version, it is written next to them (`.new`) so that you can compare. Once the front runs, you
+can also add projects from it.
+
+At the end, it lists the next steps. The main ones:
+
+1. commit `.claude/agents` and `.claude/workflows` (single-repository project), since children only see what is
+   committed;
+2. fill in `~/.claude-coord/<project>/project/INSTRUCTIONS.md`, the project's standing rules;
+3. read `coord/child-settings.json`, the list of what children may do without asking you;
+4. open `claude` once in each repository and accept the trust prompt;
+5. start the coordinator: `coord/start-coordinator.sh`.
+
+Then open the front: <http://127.0.0.1:8765> on the Mac, or the address given by `coord/front.sh url`.
+
+### Main settings
+
+They are passed as environment variables at installation. Most of them can then be changed from the front, in the
+project page's Settings. The full list is at the top of `install-coordinator.sh`.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `PROFILE` | `eco` | `eco`, `max` (ultracode, xhigh effort, very token-hungry) or `test` (the cheapest) |
+| `PERMISSION_MODE` | `auto` | `auto`, or `acceptEdits` so that any command outside the list is asked of you |
+| `ALLOW_CMDS` | | test and lint commands allowed without asking, for example `"npm test,npm run lint"` |
+| `MAX_CHILDREN` | `2` (`3` with `max`, `1` with `test`) | number of children working in parallel |
+| `COORD_MODEL`, `CHILD_MODEL` | `opus` | model of the coordinator and of the children |
+| `AUTO_MERGE` | `off` | `on`: the supervisor merges a finished PR whose CI is green |
+| `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase` |
+| `FRONT` | `on` | the front shared by all your projects |
+| `AUTOSTART` | `on` | the supervisor and the front start again on their own when you log in |
+| `HELIE_LANG` | the language already chosen, else the Mac's | `en` or `fr`; the front's "Language" setting takes over afterwards |
+
+### What the installation writes on your machine
+
+| Where | What |
+|---|---|
+| `<project>/coord/` | the project's commands (`start-coordinator.sh`, `front.sh`, `watch.sh`…) |
+| `<project>/.claude/` or `~/.claude/` | the sessions' agents and workflow |
+| `~/.claude-coord/<project>/` | the coordination: plan, children, memory, knowledge, log |
+| `~/.claude-coord/_bin/` | the shared programs: front, search, statistics… |
+| `~/.claude-coord/_front/` | the front's data (or the `HELIE_DATA` folder) |
+| `~/Library/LaunchAgents/com.claude-coord.*.plist` | automatic start of the front and of the supervisor, written when they first start |
+
+The front adds only its own publication to Tailscale (`tailscale serve`, port 8443), and removes it when it stops.
+`coord/front.sh stop` stops the front, and `coord/watch.sh stop` the project's supervisor (each project has its own);
+both remove their start-up registration.
+
+## Security
+
+The front listens on `127.0.0.1` and is published only on your Tailscale network, never on the Internet. Only the
+Mac's owner can act: the other members of the network can only read. Every form carries a token specific to the
+installation. Details, and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+
+Claude Code sessions edit code and run commands. Read `coord/child-settings.json`, the list of what children may
+do without asking you, before you start a project.
+
+## FAQ
+
+**Does it work on Linux or Windows?**
+Not yet: automatic start goes through launchd, and dictation uses a Mac tool. Linux support would be welcome, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Does it use more tokens than Claude Code alone?**
+The supervisor and the front call no model. The coordinator and each child are ordinary Claude Code sessions and use
+tokens as any session does, the coordinator included when it is woken up to handle an event. `PROFILE` and
+`MAX_CHILDREN` set how much runs at once, and the front shows what each project consumes.
+
+**Where does my code go?**
+Helie has no server. Your code goes where Claude Code, your git and your `gh` send it: to Anthropic, as with any
+Claude Code session, and to your GitHub. The children push their branches and open pull requests, the supervisor
+reads the pull requests and their CI and merges them if `AUTO_MERGE=on`, and the front publishes or clones a
+repository when you ask it to. The front, the memory and the knowledge base stay on your Mac. Notifications go
+through your browser's push service as an encrypted block, or through iMessage if you turn it on; they carry a
+title and a short line, such as the command waiting for your permission.
+
+**Can I use several Claude accounts?**
+Yes, with [claude-swap](https://pypi.org/project/claude-swap/), a separate tool. The front shows the usage of each account and can
+switch automatically when one gets close to its limit.
+
+**Why "Helie"?**
+From the Greek *hēlios*, the sun: the coordinator sits at the center and the children orbit around it, as in the
+icon.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is
+organized and what to check before a pull request. Issues labelled
+[good first issue](https://github.com/Drilmo/Helie/labels/good%20first%20issue) are a good place to start.
+
+### Contributors
+
+<a href="https://github.com/Drilmo/Helie/graphs/contributors">
+  <img alt="Helie's contributors" src="https://contrib.rocks/image?repo=Drilmo/Helie&max=100&columns=12">
+</a>
+
+## Star history
+
+<a href="https://www.star-history.com/#Drilmo/Helie&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Drilmo/Helie&type=Date&theme=dark">
+    <img alt="Helie's GitHub stars over time" src="https://api.star-history.com/svg?repos=Drilmo/Helie&type=Date" width="600">
+  </picture>
+</a>
+
+## License
+
+[MIT](LICENSE).

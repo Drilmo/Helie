@@ -1,0 +1,739 @@
+#!/usr/bin/env python3
+# kb : base de connaissances locale d'un projet.
+# Recherche hybride : par mots-clés (BM25, SQLite FTS5) et par le sens (vecteurs calculés
+# en local par Ollama), fusionnées. Tout reste sur la machine, aucun token Claude consommé.
+# Sans Ollama ou sans modèle, la recherche par mots-clés fonctionne seule.
+#
+#   kb --dir <COORD_DIR> status            taille de la base, mode conseillé, état de la recherche par le sens
+#   kb --dir <COORD_DIR> search "question" passages les plus pertinents, avec fichier et lignes
+#   kb --dir <COORD_DIR> recall "texte"    passages de la mémoire du projet en rapport avec ce texte (rien s'il n'y en a pas)
+#   kb --dir <COORD_DIR> list              fichiers indexés et fichiers ignorés
+#   kb --dir <COORD_DIR> index             met l'index et les vecteurs à jour
+#
+# Sources indexées : <COORD_DIR>/knowledge, <COORD_DIR>/outputs, la mémoire du projet (<COORD_DIR>/project,
+# sauf ses instructions, déjà fournies à chaque session ; les enfants y écrivent la mémoire de leur tâche),
+# l'ancienne mémoire d'un enfant lancé avant (<COORD_DIR>/children/<nom>/MEMORY.md), et chaque chemin listé dans
+# <COORD_DIR>/kb/sources.txt (un par ligne, dossiers ou fichiers lus sur place).
+# Une source ajoutée peut être un dépôt de code. Ses textes (.md, .txt, .html, .pdf…) sont cherchés par mots-clés et
+# par le sens ; son code et ses données, par mots-clés seulement : c'est ainsi qu'on cherche un nom de fonction, et
+# la base reste légère. Une ligne « mots: <chemin> » cherche toute la source par mots-clés seulement.
+# N'y entrent pas : les dossiers cachés, node_modules, dist, build, graphify-out…, les fichiers produits par un outil
+# (verrous de paquets, journaux, .map, .min.js, .snap…), le code de plus de 512 Ko, et ce que désigne
+# <COORD_DIR>/kb/ignore.txt (un motif par ligne : « _bmad/ » pour un dossier, « *.csv » pour des fichiers).
+# Réglages (fichiers d'une ligne dans <COORD_DIR>/kb/) :
+#   context-tokens   seuil du mode « contexte » (défaut 20000 tokens estimés)
+#   embed-model      modèle Ollama pour la recherche par le sens (défaut bge-m3, « off » pour la couper)
+#   min-similarity   similarité minimale d'un passage trouvé seulement par le sens (défaut 0.45, réglé pour bge-m3)
+import argparse
+import array
+import fnmatch
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import unicodedata
+import urllib.request
+
+import i18n  # noqa: E402,F401
+from i18n import _, N_  # noqa: E402,F401  (le code s'écrit en anglais : voir docs/i18n.md)
+
+DEFAULT_EMBED_MODEL = "bge-m3"
+# En dessous de ce seuil, un passage trouvé seulement « par le sens » est écarté. Mesuré avec bge-m3 :
+# une question hors sujet plafonne vers 0,39, un passage pertinent dépasse 0,54.
+DEFAULT_MIN_SIM = 0.45
+_host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").replace("0.0.0.0", "127.0.0.1")
+OLLAMA_URL = (_host if _host.startswith("http") else "http://" + _host).rstrip("/")
+CHUNK_CHARS = 1200
+MAX_TEXT_BYTES = 5 * 1024 * 1024
+MAX_DOC_BYTES = 50 * 1024 * 1024
+DEFAULT_CONTEXT_TOKENS = 20000
+SKIP_DIRS = {"node_modules", "__pycache__", "venv", "dist", "build", "target", "vendor", "graphify-out", "coverage"}
+OFFICE_EXT = {".docx", ".doc", ".rtf", ".odt", ".webarchive"}
+HTML_EXT = {".html", ".htm"}
+# Dans une source ajoutée, seuls ces textes sont aussi cherchés par le sens ; le reste (code, données) l'est par mots-clés.
+PROSE_EXT = {".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".org", ".pdf"} | OFFICE_EXT | HTML_EXT
+# Fichiers d'une source ajoutée qui n'apprennent rien à une recherche : produits par un outil, ou trop bavards.
+NOISE = ("*.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "*.log", "*.map", "*.min.js", "*.min.css",
+         "*.tsbuildinfo", "*.snap", "*.svg")
+MAX_CODE_BYTES = 512 * 1024
+MEMORY = ("project/", "children/")  # ce que « recall » consulte : la mémoire du projet
+# Les raisons d'abandon d'un fichier sont rangées dans la base (colonne note, relue par « list ») : des identifiants,
+# que « list » affiche par cette table. Les bases déjà écrites gardent leurs notes françaises.
+NOTE_CONVERT = "échec de conversion"  # i18n-ok : note rangée dans la base
+NOTE_UNREADABLE = "illisible"  # i18n-ok : idem
+NOTE_BIG_DOC = "trop gros (plus de 50 Mo)"  # i18n-ok : idem
+NOTE_PDF = "PDF : installe pdftotext (brew install poppler)"  # i18n-ok : idem
+NOTE_OFFICE = "format bureautique : textutil indisponible (macOS uniquement)"  # i18n-ok : idem
+NOTE_BIG_TEXT = "trop gros (plus de 5 Mo)"  # i18n-ok : idem
+NOTE_BINARY = "binaire"  # i18n-ok : idem
+NOTE_EMPTY = "aucun texte extrait"  # i18n-ok : idem
+NOTE_LABELS = {NOTE_CONVERT: N_("conversion failed"), NOTE_UNREADABLE: N_("unreadable"),
+               NOTE_BIG_DOC: N_("too big (over 50 MB)"), NOTE_PDF: N_("PDF: install pdftotext (brew install poppler)"),
+               NOTE_OFFICE: N_("office format: textutil unavailable (macOS only)"),
+               NOTE_BIG_TEXT: N_("too big (over 5 MB)"), NOTE_BINARY: N_("binary"), NOTE_EMPTY: N_("no text extracted")}
+
+
+def note_text(note):
+    """La note d'une base, dans la langue d'Helie (une note inconnue est rendue telle quelle)."""
+    return _(NOTE_LABELS[note]) if note in NOTE_LABELS else note  # i18n-ok : NOTE_LABELS vient de N_()
+# Mots vides, sans accents (les requêtes sont normalisées avant comparaison).
+STOP = set(
+    """le la les un une des du de et ou en dans pour sur par avec sans sous que qui quoi dont est sont ete etre
+    avoir ont au aux ce ces cet cette cela ca ceci se sa son ses mon ma mes ton ta tes notre nos votre vos leur
+    leurs je tu il elle on nous vous ils elles me te lui ne pas plus tres tout tous toute toutes quand comment
+    pourquoi quel quelle quels quelles mais donc car si ni fait faire peut doit entre vers chez depuis pendant
+    avant apres comme aussi encore deja meme autre autres deux qu il y a
+    the an of to in on for and or is are was were be been with how what which when where why this that these
+    those it its as at by from into about than then there here not no if so but do does did can could should
+    would will has have had my your our their we you they""".split()  # i18n-ok : mots vides des requêtes, français et anglais
+)
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+# Dans le dossier de la mémoire, ces fichiers ne sont pas de la mémoire : ce sont des consignes.
+NOT_MEMORY = ("INSTRUCTIONS.md", "WORKFLOW_PROMPT.md")
+
+
+def sources(base):
+    """[(chemin, étiquette ou None pour une source ajoutée, vrai si elle n'est cherchée que par mots-clés)]."""
+    out = []
+    # project : la mémoire du projet, commune au coordinateur et aux enfants ; children : l'ancienne mémoire des enfants d'avant
+    for name in ("knowledge", "outputs", "project", "children"):
+        p = os.path.join(base, name)
+        if os.path.isdir(p):
+            out.append((p, name, False))
+    extra = os.path.join(base, "kb", "sources.txt")
+    if os.path.isfile(extra):
+        with open(extra, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                words = re.match(r"^(?:mots|words)\s*:\s*(.+)$", line, flags=re.I)  # i18n-ok : « mots: <chemin> » de sources.txt, aussi « words: »
+                p = os.path.abspath(os.path.expanduser(words.group(1) if words else line))
+                if os.path.exists(p):
+                    out.append((p, None, bool(words)))
+                else:
+                    print(_("source not found, ignored: ") + line, file=sys.stderr)
+    return out
+
+
+def ignore_patterns(base):
+    """Les motifs de kb/ignore.txt : ce qu'on écarte des sources ajoutées."""
+    try:
+        with open(os.path.join(base, "kb", "ignore.txt"), encoding="utf-8", errors="replace") as f:
+            return [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
+    except OSError:
+        return []
+
+
+def ignored(rel, name, is_dir, patterns):
+    for pat in patterns:
+        if pat.endswith("/"):
+            if is_dir and (fnmatch.fnmatch(name, pat[:-1]) or fnmatch.fnmatch(rel, pat[:-1])):
+                return True
+        elif fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel, pat):
+            return True
+    return False
+
+
+def moved(base, path):
+    """Vrai si cette ancienne mémoire d'enfant a été reprise dans la mémoire commune (project/tache-<nom>.md)
+    et n'a pas été écrite depuis."""
+    name = re.sub(r"[^a-z0-9]+", "-", os.path.basename(os.path.dirname(path)).lower()).strip("-")
+    try:
+        return os.path.getmtime(os.path.join(base, "project", "tache-%s.md" % name)) >= os.path.getmtime(path)
+    except OSError:
+        return False
+
+
+def walk(base, memory_only=False):
+    """Renvoie {chemin affiché: (chemin absolu, 1 si le fichier est aussi cherché par le sens, mots du nom)}."""
+    found = {}
+    patterns = ignore_patterns(base)
+    for root, label, words_only in sources(base):
+        if memory_only and label not in ("project", "children"):
+            continue
+        if os.path.isfile(root):
+            sem = 0 if words_only or os.path.splitext(root)[1].lower() not in PROSE_EXT else 1
+            found[root] = (root, sem, os.path.basename(root))
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            here = os.path.relpath(dirpath, root)
+            here = "" if here == "." else here
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS
+                                 and not (label == "children" and d.startswith("_"))
+                                 and not (label is None and ignored(os.path.join(here, d), d, True, patterns)))
+            for fn in sorted(filenames):
+                if fn.startswith(".") or (label == "project" and fn in NOT_MEMORY):
+                    continue
+                if label == "children" and (fn != "MEMORY.md" or moved(base, os.path.join(dirpath, fn))):
+                    continue  # d'un enfant d'avant, seule sa mémoire entre dans la recherche, tant qu'elle n'a pas été reprise
+                ap = os.path.join(dirpath, fn)
+                rel = os.path.join(here, fn)
+                if label:
+                    found[os.path.join(label, rel)] = (ap, 1, os.path.join(label, rel))
+                    continue
+                # Une source ajoutée : sans ses fichiers produits par un outil, ni ce que kb/ignore.txt écarte.
+                if any(fnmatch.fnmatch(fn, pat) for pat in NOISE) or ignored(rel, fn, False, patterns):
+                    continue
+                prose = os.path.splitext(fn)[1].lower() in PROSE_EXT
+                if not prose:
+                    try:
+                        if os.path.getsize(ap) > MAX_CODE_BYTES:
+                            continue
+                    except OSError:
+                        continue
+                # Le nom cherché est le chemin dans la source : le dossier qui la contient n'aide pas à la retrouver.
+                found[ap] = (ap, 1 if prose and not words_only else 0, rel)
+    return found
+
+
+def convert(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, NOTE_CONVERT
+    if r.returncode != 0:
+        return None, NOTE_CONVERT
+    return r.stdout.decode("utf-8", "replace"), None
+
+
+def extract(ap):
+    """Renvoie (texte, None) ou (None, raison de l'abandon)."""
+    ext = os.path.splitext(ap)[1].lower()
+    try:
+        size = os.path.getsize(ap)
+    except OSError:
+        return None, NOTE_UNREADABLE
+    if ext == ".pdf" or ext in OFFICE_EXT:
+        if size > MAX_DOC_BYTES:
+            return None, NOTE_BIG_DOC
+        if ext == ".pdf":
+            exe = shutil.which("pdftotext")
+            if not exe:
+                return None, NOTE_PDF
+            return convert([exe, "-layout", "-enc", "UTF-8", ap, "-"])
+        exe = shutil.which("textutil")
+        if not exe:
+            return None, NOTE_OFFICE
+        return convert([exe, "-convert", "txt", "-stdout", ap])
+    if size > MAX_TEXT_BYTES:
+        return None, NOTE_BIG_TEXT
+    try:
+        with open(ap, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None, NOTE_UNREADABLE
+    if b"\x00" in data[:8192]:
+        return None, NOTE_BINARY
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    if ext in HTML_EXT:
+        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
+        text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return text, None
+
+
+def split_chunks(text):
+    rows = []
+    for no, line in enumerate(text.splitlines(), 1):
+        line = line.rstrip()
+        if len(line) > 2 * CHUNK_CHARS:
+            for i in range(0, len(line), CHUNK_CHARS):
+                rows.append((no, line[i:i + CHUNK_CHARS]))
+        else:
+            rows.append((no, line))
+    out, buf, size, start, last = [], [], 0, 1, 1
+    for no, line in rows:
+        heading = line.lstrip().startswith("#")
+        if buf and (size + len(line) > CHUNK_CHARS or (heading and size > CHUNK_CHARS // 3)):
+            out.append((start, last, "\n".join(buf)))
+            buf, size = [], 0
+        if not buf:
+            start = no
+        buf.append(line)
+        size += len(line) + 1
+        last = no
+    if buf:
+        out.append((start, last, "\n".join(buf)))
+    return [c for c in out if c[2].strip()]
+
+
+def connect(base):
+    d = os.path.join(base, "kb")
+    os.makedirs(d, exist_ok=True)
+    con = sqlite3.connect(os.path.join(d, "index.sqlite"), timeout=60)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER, chars INTEGER, note TEXT)"
+    )
+    con.execute("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, model TEXT, v BLOB)")
+    ddl = "CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(body, name, path UNINDEXED, l1 UNINDEXED, l2 UNINDEXED, tokenize=\"%s\")"
+    try:
+        con.execute(ddl % "unicode61 remove_diacritics 2")
+    except sqlite3.OperationalError:
+        try:
+            con.execute(ddl % "unicode61")
+        except sqlite3.OperationalError as e:
+            die(_("This python3 does not have SQLite FTS5 (%s). Use another python3.") % e)
+    # Depuis que du code peut entrer dans la base : chaque fichier note s'il est cherché par le sens (sem) et la
+    # place de ses passages (first, last), chaque vecteur s'il vient de la mémoire (mem). Une base d'avant est
+    # reconstruite à la prochaine mise à jour : ses fichiers sont relus, ses vecteurs recalculés.
+    if "sem" not in {row[1] for row in con.execute("PRAGMA table_info(files)")}:
+        con.execute("DELETE FROM files")
+        con.execute("DELETE FROM chunks")
+        con.execute("DELETE FROM vecs")
+        con.execute("ALTER TABLE files ADD COLUMN sem INTEGER DEFAULT 1")
+        con.execute("ALTER TABLE files ADD COLUMN first INTEGER")
+        con.execute("ALTER TABLE files ADD COLUMN last INTEGER")
+        con.execute("ALTER TABLE vecs ADD COLUMN mem INTEGER DEFAULT 0")
+        con.commit()
+    return con
+
+
+def forget(con, path, first, last):
+    """Retire de l'index les passages d'un fichier et leurs vecteurs."""
+    if first is not None and last is not None:
+        con.execute("DELETE FROM vecs WHERE id BETWEEN ? AND ?", (first, last))
+        con.execute("DELETE FROM chunks WHERE rowid BETWEEN ? AND ?", (first, last))
+    else:
+        con.execute("DELETE FROM vecs WHERE id IN (SELECT rowid FROM chunks WHERE path = ?)", (path,))
+        con.execute("DELETE FROM chunks WHERE path = ?", (path,))
+
+
+def index(con, base, quiet=False, memory_only=False):
+    """Met l'index à jour : ne relit que les fichiers qui ont changé. memory_only : la mémoire du projet seulement
+    (ce que fait « recall », à chaque message d'une session : il ne doit pas dépendre de la taille du code)."""
+    found = walk(base, memory_only)
+    known = {p: (m, s, sem, a, b) for p, m, s, sem, a, b in con.execute("SELECT path, mtime, size, sem, first, last FROM files")}
+    changed = 0
+    for shown, (ap, sem, words) in found.items():
+        try:
+            st = os.stat(ap)
+        except OSError:
+            continue
+        old = known.get(shown)
+        if old and old[:2] == (st.st_mtime, st.st_size):
+            if old[2] != sem:  # la source a changé de régime : ses vecteurs partent, ou seront calculés
+                con.execute("UPDATE files SET sem = ? WHERE path = ?", (sem, shown))
+                if not sem and old[3] is not None:
+                    con.execute("DELETE FROM vecs WHERE id BETWEEN ? AND ?", (old[3], old[4]))
+                changed += 1
+            continue
+        if old:
+            forget(con, shown, old[3], old[4])
+        text, note = extract(ap)
+        chars, first, last = 0, None, None
+        if text is not None:
+            parts = split_chunks(text)
+            if not parts:
+                note = NOTE_EMPTY
+            name = re.sub(r"[^\w]+", " ", words)
+            for a, b, t in parts:  # un par un : la place de chaque passage est connue, et ils se suivent
+                last = con.execute("INSERT INTO chunks(body, name, path, l1, l2) VALUES (?,?,?,?,?)", (t, name, shown, a, b)).lastrowid
+                first = last if first is None else first
+            chars = sum(len(t) for __, __, t in parts)
+        con.execute(
+            "INSERT OR REPLACE INTO files(path, mtime, size, chars, note, sem, first, last) VALUES (?,?,?,?,?,?,?,?)",
+            (shown, st.st_mtime, st.st_size, chars, note, sem, first, last),
+        )
+        changed += 1
+        if changed % 200 == 0:
+            con.commit()  # un premier passage sur un dépôt entier ne garde pas la base verrouillée d'un bloc
+    for gone in set(known) - set(found):
+        if memory_only and not gone.startswith(MEMORY):
+            continue  # hors de ce qu'on vient de parcourir : on n'en sait rien
+        forget(con, gone, known[gone][3], known[gone][4])
+        con.execute("DELETE FROM files WHERE path = ?", (gone,))
+        changed += 1
+    con.commit()
+    if not quiet:
+        print(_("Index up to date: %d file(s) seen, %d updated.") % (len(found), changed))
+
+
+def context_tokens(base):
+    try:
+        with open(os.path.join(base, "kb", "context-tokens")) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return DEFAULT_CONTEXT_TOKENS
+
+
+def est_tokens(chars):
+    return int(chars / 3.5)
+
+
+# ---- Recherche par le sens : vecteurs calculés en local par Ollama ----
+
+def embed_model(base):
+    try:
+        with open(os.path.join(base, "kb", "embed-model"), encoding="utf-8") as f:
+            name = f.read().strip()
+    except OSError:
+        name = DEFAULT_EMBED_MODEL
+    return "" if name.lower() in ("", "off", "none", "non", "no") else name  # i18n-ok : valeurs de kb/embed-model
+
+
+def ollama(path, payload=None, timeout=120):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(OLLAMA_URL + path, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def semantic_state(base):
+    """Renvoie (modèle, None) si la recherche par le sens est utilisable, sinon ("", raison)."""
+    model = embed_model(base)
+    if not model:
+        return "", _("disabled in kb/embed-model")
+    try:
+        tags = ollama("/api/tags", timeout=3)
+    except Exception:
+        return "", _("Ollama is not responding (open the Ollama app)")
+    names = {m.get("name", "") for m in tags.get("models", [])}
+    if model in names or any(n.split(":")[0] == model for n in names):
+        return model, None
+    return "", _("model missing, install it with: ollama pull %s") % model
+
+
+def prep(model, text, query=False):
+    if model.startswith("nomic-embed"):
+        return ("search_query: " if query else "search_document: ") + text
+    return text
+
+
+def embed_texts(model, texts):
+    out = ollama("/api/embed", {"model": model, "input": texts, "truncate": True})
+    vecs = out.get("embeddings") or []
+    if len(vecs) != len(texts):
+        raise RuntimeError(_("incomplete response from Ollama"))
+    res = []
+    for v in vecs:
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        res.append(array.array("f", [x / norm for x in v]))
+    return res
+
+
+def wanted(con, memory_only=False):
+    """Nombre de passages qui doivent avoir un vecteur."""
+    sql = "SELECT COALESCE(SUM(last - first + 1), 0) FROM files WHERE sem = 1 AND first IS NOT NULL"
+    if memory_only:
+        sql += " AND (path LIKE 'project/%' OR path LIKE 'children/%')"
+    return con.execute(sql).fetchone()[0]
+
+
+def embed_pending(con, model, limit=None, progress=False, memory_only=False):
+    """Calcule les vecteurs manquants. Renvoie le nombre de passages traités."""
+    con.execute("DELETE FROM vecs WHERE model != ?", (model,))
+    have = con.execute("SELECT COUNT(*) FROM vecs" + (" WHERE mem = 1" if memory_only else "")).fetchone()[0]
+    if have >= wanted(con, memory_only):
+        return 0  # le cas courant : rien à calculer, et rien à relire
+    done_ids = {row[0] for row in con.execute("SELECT id FROM vecs")}
+    sql = "SELECT path, first, last FROM files WHERE sem = 1 AND first IS NOT NULL"
+    if memory_only:
+        sql += " AND (path LIKE 'project/%' OR path LIKE 'children/%')"
+    todo = []
+    for path, first, last in con.execute(sql + " ORDER BY first").fetchall():
+        todo += [(rid, path) for rid in range(first, last + 1) if rid not in done_ids]
+        if limit and len(todo) >= limit:
+            todo = todo[:limit]
+            break
+    done = 0
+    for i in range(0, len(todo), 16):
+        batch = []
+        for rid, path in todo[i:i + 16]:
+            row = con.execute("SELECT body, name FROM chunks WHERE rowid = ?", (rid,)).fetchone()
+            if row:
+                batch.append((rid, path, row[1] + "\n" + row[0]))
+        if not batch:
+            continue
+        vecs = embed_texts(model, [prep(model, text[:6000]) for __, __, text in batch])
+        con.executemany(
+            "INSERT OR REPLACE INTO vecs(id, model, v, mem) VALUES (?,?,?,?)",
+            [(rid, model, v.tobytes(), 1 if path.startswith(MEMORY) else 0) for (rid, path, __), v in zip(batch, vecs)],
+        )
+        con.commit()
+        done += len(batch)
+        if progress and (done % 320 == 0 or done >= len(todo)):
+            print(_("  vectors: %d/%d") % (done, len(todo)), flush=True)
+    return done
+
+
+def vector_top(con, model, qvec, n, memory_only=False):
+    """Renvoie [(id du passage, similarité)] pour les n passages les plus proches."""
+    rows = con.execute("SELECT id, v FROM vecs WHERE model = ?" + (" AND mem = 1" if memory_only else ""), (model,)).fetchall()
+    if not rows:
+        return []
+    try:
+        import numpy as np
+        mat = np.frombuffer(b"".join(r[1] for r in rows), dtype=np.float32).reshape(len(rows), -1)
+        scores = mat @ np.frombuffer(qvec.tobytes(), dtype=np.float32)
+        order = np.argsort(-scores)[:n]
+        return [(rows[i][0], float(scores[i])) for i in order]
+    except (ImportError, ValueError):
+        out = []
+        for rid, blob in rows:
+            v = array.array("f")
+            v.frombytes(blob)
+            if len(v) == len(qvec):
+                out.append((rid, sum(a * b for a, b in zip(v, qvec))))
+        out.sort(key=lambda t: -t[1])
+        return out[:n]
+
+
+def cmd_status(con, base):
+    index(con, base, quiet=True)
+    n, chars = con.execute("SELECT COUNT(*), COALESCE(SUM(chars), 0) FROM files WHERE note IS NULL").fetchone()
+    skipped = con.execute("SELECT COUNT(*) FROM files WHERE note IS NOT NULL").fetchone()[0]
+    limit = context_tokens(base)
+    tokens = est_tokens(chars)
+    print(_("Knowledge base: ") + base)
+    print(_("Indexed files: %d (about %d tokens)") % (n, tokens))
+    words = con.execute("SELECT COUNT(*) FROM files WHERE note IS NULL AND sem = 0").fetchone()[0]
+    if words:
+        print(_("  of which %d are code or data, searched by keywords only") % words)
+    if skipped:
+        print(_("Skipped files: %d (details with the list command)") % skipped)
+    if n == 0:
+        print(_("Mode: empty. Put documents in the knowledge folder."))
+    elif tokens <= limit:
+        print(_("Mode: context. Everything fits under %d tokens: you can read the files directly.") % limit)
+    else:
+        print(_("Mode: search. The base exceeds %d tokens: do not read it whole, use search.") % limit)
+    model, why = semantic_state(base)
+    if model:
+        total = wanted(con)
+        have = con.execute("SELECT COUNT(*) FROM vecs WHERE model = ?", (model,)).fetchone()[0]
+        print(_("Semantic search: active (model %s, %d/%d passages vectorized)") % (model, have, total))
+    else:
+        print(_("Semantic search: inactive (%s). Keyword search works on its own.") % why)
+
+
+def cmd_list(con, base):
+    index(con, base, quiet=True)
+    for path, chars, note, sem in con.execute("SELECT path, chars, note, sem FROM files ORDER BY path"):
+        if note:
+            print(_("skipped  %s  (%s)") % (path, note_text(note)))
+        else:
+            print(_("indexed  %s  (about %d tokens%s)") % (path, est_tokens(chars), "" if sem else _(", keywords only")))
+
+
+def norm(s):
+    s = unicodedata.normalize("NFD", s.lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+def query_terms(q):
+    """Mots utiles de la question, sans accents, sans mots vides, sans doublons."""
+    terms = [t for t in re.findall(r"[^\W_]+", norm(q)) if len(t) >= 2]
+    keep = [t for t in terms if t not in STOP] or terms
+    return list(dict.fromkeys(keep))
+
+
+def fts_query(terms):
+    return " OR ".join('"%s" *' % t if len(t) >= 5 else '"%s"' % t for t in terms)
+
+
+def coverage(terms, text):
+    """Part des mots de la question présents dans le passage (0 à 1)."""
+    if not terms:
+        return 0.0
+    t = norm(text)
+    hit = 0
+    for term in terms:
+        if re.search(r"\b" + re.escape(term) + ("" if len(term) >= 5 else r"\b"), t):
+            hit += 1
+    return hit / float(len(terms))
+
+
+def min_similarity(base):
+    try:
+        with open(os.path.join(base, "kb", "min-similarity")) as f:
+            return float(f.read().strip().replace(",", "."))
+    except (OSError, ValueError):
+        return DEFAULT_MIN_SIM
+
+
+def cmd_search(con, base, query, k):
+    index(con, base, quiet=True)
+    # 1. Par mots-clés. Chaque passage reçoit sa couverture : la part des mots de la question
+    #    qu'il contient. Un passage qui n'en contient qu'un sur cinq pèse très peu ensuite.
+    terms = query_terms(query)
+    fq = fts_query(terms)
+    kw = []
+    if fq:
+        try:
+            for rid, body, name in con.execute(
+                "SELECT rowid, body, name FROM chunks WHERE chunks MATCH ? ORDER BY bm25(chunks, 1.0, 3.0) LIMIT ?",
+                (fq, k * 5),
+            ):
+                kw.append((rid, coverage(terms, name + " " + body)))
+        except sqlite3.OperationalError as e:
+            die(_("Search failed: %s") % e)
+    # 2. Par le sens, si Ollama et le modèle sont là
+    sem = {}
+    model, _why = semantic_state(base)
+    if model:
+        try:
+            # Une recherche ne rattrape qu'un petit lot de vecteurs manquants (une à deux secondes) : le gros d'une
+            # source qu'on vient d'ajouter se calcule avec la commande index, pas pendant qu'une session attend.
+            embed_pending(con, model, limit=32)
+            qvec = embed_texts(model, [prep(model, query, True)])[0]
+            sem = dict(vector_top(con, model, qvec, k * 5))
+        except Exception as e:
+            print(_("(semantic search unavailable this time: %s)") % e, file=sys.stderr)
+    # 3. Fusion des deux classements (reciprocal rank fusion, mots-clés pondérés par la couverture)
+    kwset = {rid for rid, __ in kw}
+    floor = min_similarity(base)
+    score = {}
+    for rank, (rid, cov) in enumerate(kw):
+        score[rid] = score.get(rid, 0.0) + (cov * cov) / (60 + rank)
+    for rank, rid in enumerate(sorted(sem, key=lambda r: -sem[r])):
+        if rid not in kwset and sem[rid] < floor:
+            continue
+        score[rid] = score.get(rid, 0.0) + 1.0 / (60 + rank)
+    picked, per_file = [], {}
+    for rid in sorted(score, key=lambda r: -score[r]):
+        row = con.execute("SELECT path, l1, l2, body FROM chunks WHERE rowid = ?", (rid,)).fetchone()
+        if not row or per_file.get(row[0], 0) >= 3:
+            continue
+        per_file[row[0]] = per_file.get(row[0], 0) + 1
+        how = _("words and meaning") if rid in kwset and rid in sem else (_("words") if rid in kwset else _("meaning"))
+        if rid in sem:
+            how += _(", similarity %.2f") % sem[rid]
+        picked.append(row + (how,))
+        if len(picked) >= k:
+            break
+    if not picked:
+        print(_('No passage for: "%s".') % query)
+        if model:
+            print(_("Rephrase the question or check that the document is in the base (list command)."))
+        else:
+            print(_("The search works by words, not by meaning: try other keywords or synonyms."))
+        return
+    print(_('%d passage(s) for: "%s"  [%s]') % (len(picked), query, _("keywords and meaning") if model else _("keywords only")))
+    print(_("Paths relative to: ") + base)
+    print()
+    for i, (path, l1, l2, body, how) in enumerate(picked, 1):
+        body = body.strip()
+        if len(body) > 1600:
+            body = body[:1600] + " [...]"
+        print(_("[%d] %s  (lines %s-%s; found by %s)") % (i, path, l1, l2, how))
+        print(body)
+        print()
+    print(_("For more context, open the file at the lines shown."))
+
+
+def cmd_recall(con, base, query, k):
+    """Les passages de la mémoire du projet qui se rapportent à un texte (un message, une tâche).
+
+    Ce qui sort est ajouté d'office au contexte d'une session : mieux vaut ne rien dire que du bruit. Un passage
+    n'est retenu que s'il partage au moins deux mots utiles avec le texte, ou s'il en est proche par le sens.
+    L'index MEMORY.md est laissé de côté : la session l'a déjà.
+    """
+    index(con, base, quiet=True, memory_only=True)
+    skip = os.path.join("project", "MEMORY.md")
+    terms = query_terms(query)[:60]
+    found = {}
+    fq = fts_query(terms)
+    if fq:
+        try:
+            for rid, body, name, path in con.execute(
+                "SELECT rowid, body, name, path FROM chunks WHERE chunks MATCH ? "
+                "AND (path LIKE 'project/%' OR path LIKE 'children/%') ORDER BY bm25(chunks, 1.0, 3.0) LIMIT ?", (fq, k * 8),
+            ):
+                hits = int(round(coverage(terms, name + " " + body) * len(terms)))
+                if path != skip and (hits >= 2 or len(terms) == 1):
+                    found[rid] = [hits, 0.0]
+        except sqlite3.OperationalError:
+            pass
+    model, _why = semantic_state(base)
+    if model:
+        try:
+            embed_pending(con, model, limit=48, memory_only=True)
+            qvec = embed_texts(model, [prep(model, query[:2000], True)])[0]
+            floor = min_similarity(base)
+            for rid, sim in vector_top(con, model, qvec, k * 10, memory_only=True):
+                row = con.execute("SELECT path FROM chunks WHERE rowid = ?", (rid,)).fetchone()
+                if sim >= floor and row and row[0].startswith(("project/", "children/")) and row[0] != skip:
+                    found.setdefault(rid, [0, 0.0])[1] = sim
+        except Exception:
+            pass
+    picked, seen = [], set()
+    for rid in sorted(found, key=lambda r: -(2.0 * found[r][1] + found[r][0] / float(max(len(terms), 1)))):
+        row = con.execute("SELECT path, l1, l2, body FROM chunks WHERE rowid = ?", (rid,)).fetchone()
+        if not row or row[0] in seen:
+            continue
+        seen.add(row[0])
+        picked.append(row)
+        if len(picked) >= k:
+            break
+    if not picked:
+        return
+    print(_("Project memory related to this message, found automatically (files in %s):") % base)
+    for path, l1, l2, body in picked:
+        body = body.strip()
+        print()
+        print(_("[%s, lines %s-%s]") % (path, l1, l2))
+        print(body[:700] + (" [...]" if len(body) > 700 else ""))
+
+
+def main():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--dir", default=argparse.SUPPRESS, help=_("project coordination folder"))
+    ap = argparse.ArgumentParser(prog="kb", parents=[common], description=_("Local knowledge base of a project."))
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("status", parents=[common], help=_("size of the base and recommended mode"))
+    sub.add_parser("list", parents=[common], help=_("indexed and skipped files"))
+    sub.add_parser("index", parents=[common], help=_("updates the index"))
+    s = sub.add_parser("search", parents=[common], help=_("searches for the relevant passages"))
+    s.add_argument("query", nargs="+")
+    s.add_argument("-k", type=int, default=6, help=_("number of passages (default 6)"))
+    r = sub.add_parser("recall", parents=[common], help=_("passages of the project memory related to a text"))
+    r.add_argument("query", nargs="+")
+    r.add_argument("-k", type=int, default=3, help=_("number of passages (default 3)"))
+    a = ap.parse_args()
+    if not a.cmd:
+        ap.print_help()
+        sys.exit(1)
+    base = getattr(a, "dir", None) or os.environ.get("COORD_DIR")
+    if not base:
+        die(_("Give the project folder: kb --dir <COORD_DIR> ..."))
+    base = os.path.abspath(os.path.expanduser(base))
+    if not os.path.isdir(base):
+        die(_("Folder not found: ") + base)
+    con = connect(base)
+    if a.cmd == "status":
+        cmd_status(con, base)
+    elif a.cmd == "list":
+        cmd_list(con, base)
+    elif a.cmd == "recall":
+        cmd_recall(con, base, " ".join(a.query), max(1, min(a.k, 6)))
+    elif a.cmd == "index":
+        index(con, base)
+        model, why = semantic_state(base)
+        if model:
+            try:
+                n = embed_pending(con, model, progress=True)
+                print(_("Vectors up to date (model %s, %d passage(s) computed).") % (model, n))
+            except Exception as e:
+                print(_("Vector computation interrupted: %s") % e, file=sys.stderr)
+        else:
+            print(_("Semantic search inactive: %s.") % why)
+    else:
+        cmd_search(con, base, " ".join(a.query), max(1, min(a.k, 20)))
+
+
+if __name__ == "__main__":
+    main()

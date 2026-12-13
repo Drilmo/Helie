@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.DS_Store
+_front/
+config.env
+*.log
+# Local Claude Code settings and skills installed for yourself: never published
+.claude/

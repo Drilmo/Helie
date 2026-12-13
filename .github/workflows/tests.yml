@@ -1,0 +1,46 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "system": the Python that ships with macOS (3.9), the one Helie runs on for most people.
+        python: ["system", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: matrix.python != 'system'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Choose the Python
+        run: |
+          if [ "${{ matrix.python }}" = system ]; then echo "PY=/usr/bin/python3" >> "$GITHUB_ENV"; else echo "PY=python" >> "$GITHUB_ENV"; fi
+      - name: Show the Python version
+        run: $PY --version
+      - name: Set a git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - name: Check the copies in the installer
+        run: $PY scripts/mirror.py check .
+      - name: Check the translations
+        run: $PY scripts/i18n_check.py --strict
+      - name: Check the shell syntax
+        run: for f in install-coordinator.sh front.sh i18n.sh; do bash -n "$f"; done
+      - name: Run the tests
+        run: $PY -m unittest discover -s tests -q
