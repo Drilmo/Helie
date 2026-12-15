@@ -104,17 +104,14 @@ superviseur les fusionner : voir [Fusion des pull requests](#fusion-des-pull-req
 flowchart LR
     toi(["Toi, sur le Mac ou le téléphone"]) <--> front["Front<br>page web locale"]
     front <--> coord["Coordinateur<br>session Claude Code"]
-    coord -->|lance| c1["Enfant 1<br>son worktree, sa branche"]
-    coord -->|lance| c2["Enfant 2<br>son worktree, sa branche"]
-    c1 -->|ouvre| pr1["Pull request"]
-    c2 -->|ouvre| pr2["Pull request"]
-    pr1 -->|fusionnée dans| main["Branche principale"]
-    pr2 -->|fusionnée dans| main
-    sup["Superviseur<br>sans token"] -.->|relance, prévient, nettoie| coord
-    sup -.-> c1
-    sup -.-> c2
-    sup -.->|fusionne, si tu l'autorises| pr1
-    sup -.-> pr2
+    coord -->|lance| enfants
+    subgraph enfants ["Enfants, chacun dans son worktree et sa branche"]
+        c1["Enfant 1"] -->|ouvre| pr1["Pull request"]
+        c2["Enfant 2"] -->|ouvre| pr2["Pull request"]
+    end
+    enfants -->|"fusionnées par toi, ou par le superviseur"| main["Branche principale"]
+    sup["Superviseur<br>sans token"] -.->|relance, prévient, fusionne, nettoie| enfants
+    sup -.-> coord
 ```
 
 Tout tourne sur ton Mac. Les sessions sont des sessions Claude Code ordinaires (`claude --bg`), lancées avec les

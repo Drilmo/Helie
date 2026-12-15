@@ -103,17 +103,14 @@ merge them: see [Merging pull requests](#merging-pull-requests).
 flowchart LR
     you(["You, on the Mac or the phone"]) <--> front["Front<br>local web page"]
     front <--> coord["Coordinator<br>Claude Code session"]
-    coord -->|launches| c1["Child 1<br>own worktree and branch"]
-    coord -->|launches| c2["Child 2<br>own worktree and branch"]
-    c1 -->|opens| pr1["Pull request"]
-    c2 -->|opens| pr2["Pull request"]
-    pr1 -->|merged into| main["Main branch"]
-    pr2 -->|merged into| main
-    sup["Supervisor<br>no tokens"] -.->|resumes, notifies, cleans up| coord
-    sup -.-> c1
-    sup -.-> c2
-    sup -.->|merges, if you allow it| pr1
-    sup -.-> pr2
+    coord -->|launches| kids
+    subgraph kids ["Children, each in its own worktree and branch"]
+        c1["Child 1"] -->|opens| pr1["Pull request"]
+        c2["Child 2"] -->|opens| pr2["Pull request"]
+    end
+    kids -->|"merged by you, or by the supervisor"| main["Main branch"]
+    sup["Supervisor<br>no tokens"] -.->|resumes, notifies, merges, cleans up| kids
+    sup -.-> coord
 ```
 
 Everything runs on your Mac. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
