@@ -101,17 +101,18 @@ superviseur les fusionner : voir [Fusion des pull requests](#fusion-des-pull-req
 ## Fonctionnement
 
 ```mermaid
-flowchart LR
+flowchart TB
     toi(["Toi, sur le Mac ou le téléphone"]) <--> front["Front<br>page web locale"]
     front <--> coord["Coordinateur<br>session Claude Code"]
     coord -->|lance| enfants
     subgraph enfants ["Enfants, chacun dans son worktree et sa branche"]
+        direction LR
         c1["Enfant 1"] -->|ouvre| pr1["Pull request"]
         c2["Enfant 2"] -->|ouvre| pr2["Pull request"]
     end
     enfants -->|"fusionnées par toi, ou par le superviseur"| main["Branche principale"]
-    sup["Superviseur<br>sans token"] -.->|relance, prévient, fusionne, nettoie| enfants
-    sup -.-> coord
+    sup["Superviseur<br>sans token"] -.->|prévient| coord
+    sup -.->|relance, fusionne, nettoie| enfants
 ```
 
 Tout tourne sur ton Mac. Les sessions sont des sessions Claude Code ordinaires (`claude --bg`), lancées avec les

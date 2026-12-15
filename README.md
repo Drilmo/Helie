@@ -100,17 +100,18 @@ merge them: see [Merging pull requests](#merging-pull-requests).
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     you(["You, on the Mac or the phone"]) <--> front["Front<br>local web page"]
     front <--> coord["Coordinator<br>Claude Code session"]
     coord -->|launches| kids
     subgraph kids ["Children, each in its own worktree and branch"]
+        direction LR
         c1["Child 1"] -->|opens| pr1["Pull request"]
         c2["Child 2"] -->|opens| pr2["Pull request"]
     end
     kids -->|"merged by you, or by the supervisor"| main["Main branch"]
-    sup["Supervisor<br>no tokens"] -.->|resumes, notifies, merges, cleans up| kids
-    sup -.-> coord
+    sup["Supervisor<br>no tokens"] -.->|notifies| coord
+    sup -.->|resumes, merges, cleans up| kids
 ```
 
 Everything runs on your Mac. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
