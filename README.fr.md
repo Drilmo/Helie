@@ -25,8 +25,9 @@ les branches et les demandes d'autorisation, et on ne sait plus quelle session n
 
 Helie donne à chaque projet une session **coordinateur** qui découpe le travail et lance des sessions **enfants**
 en arrière-plan. Chaque enfant travaille dans son propre worktree, sur sa propre branche, et ouvre sa pull request.
-Un **superviseur**, qui ne consomme aucun token, les fait avancer. Une **page web locale** montre tout et permet de
-répondre aux sessions depuis le Mac, ou depuis ton téléphone grâce à Tailscale.
+Un **superviseur**, qui ne consomme aucun token, les fait avancer et, si tu l'y autorises, fusionne leurs pull
+requests. Une **page web locale** montre tout et permet de répondre aux sessions depuis le Mac, ou depuis ton
+téléphone grâce à Tailscale.
 
 ## Démarrage rapide
 
@@ -64,8 +65,8 @@ Ouvre le fil du coordinateur dans le front et dis ce que tu veux, avec tes mots 
 Le coordinateur écrit une tâche par besoin et lance deux enfants. Chacun explore le code, planifie, modifie, teste,
 fait relire son travail, puis ouvre une pull request. Quand un enfant a besoin d'une autorisation ou d'une réponse,
 le front affiche sa demande en haut de l'accueil et, si tu as activé les notifications, prévient ton téléphone. Tu
-ouvres la page de l'enfant, tu réponds, et il continue. Tu fusionnes les pull requests, ou tu laisses le superviseur fusionner celles dont la CI est verte
-(`AUTO_MERGE=on`).
+ouvres la page de l'enfant, tu réponds, et il continue. Tu fusionnes les pull requests toi-même, ou tu laisses le
+superviseur les fusionner : voir [Fusion des pull requests](#fusion-des-pull-requests).
 
 ## Fonctions
 
@@ -78,7 +79,7 @@ ouvres la page de l'enfant, tu réponds, et il continue. Tu fusionnes les pull r
   résultats. Un projet peut tenir dans un seul dépôt ou réunir plusieurs dépôts.
 - **Des enfants en arrière-plan.** Chacun mène une tâche de bout en bout dans son propre worktree, et ouvre une PR.
 - **Un superviseur sans token.** Il relance les sessions après une limite d'usage, prévient quand quelqu'un
-  t'attend, peut fusionner une PR dont la CI est verte, et nettoie derrière les tâches terminées.
+  t'attend, fusionne les PR terminées si tu l'y autorises, et nettoie derrière les tâches terminées.
 - **Le front.** Ce qui t'attend, tes projets, le fil de chaque session. Répondre et accorder les autorisations,
   régler le modèle, l'effort et le parallélisme. Notifications sur le téléphone, tâches planifiées, et dictée
   transcrite sur le Mac.
@@ -100,22 +101,45 @@ ouvres la page de l'enfant, tu réponds, et il continue. Tu fusionnes les pull r
 ## Fonctionnement
 
 ```mermaid
-flowchart LR
+flowchart TB
     toi(["Toi, sur le Mac ou le téléphone"]) <--> front["Front<br>page web locale"]
     front <--> coord["Coordinateur<br>session Claude Code"]
-    coord -->|lance| c1["Enfant 1<br>son worktree, sa branche"]
-    coord -->|lance| c2["Enfant 2<br>son worktree, sa branche"]
-    c1 --> pr1["Pull request"]
-    c2 --> pr2["Pull request"]
-    sup["Superviseur<br>sans token"] -.->|relance, prévient, fusionne, nettoie| coord
-    sup -.-> c1
-    sup -.-> c2
+    coord -->|lance| enfants
+    subgraph enfants ["Enfants, chacun dans son worktree et sa branche"]
+        direction LR
+        c1["Enfant 1"] -->|ouvre| pr1["Pull request"]
+        c2["Enfant 2"] -->|ouvre| pr2["Pull request"]
+    end
+    enfants -->|"fusionnées par toi, ou par le superviseur"| main["Branche principale"]
+    sup["Superviseur<br>sans token"] -.->|prévient| coord
+    sup -.->|relance, fusionne, nettoie| enfants
 ```
 
 Tout tourne sur ton Mac. Les sessions sont des sessions Claude Code ordinaires (`claude --bg`), lancées avec les
 agents et le workflow que l'installeur écrit. La coordination (plan, tâches, mémoire, connaissances, journal) vit
 dans `~/.claude-coord/<projet>/`. Le front est un petit serveur Python sans dépendance, qui écoute sur `127.0.0.1`
 et n'est publié que sur ton réseau Tailscale.
+
+### Fusion des pull requests
+
+Le coordinateur et les enfants ne fusionnent jamais : `gh pr merge` leur est interdit. Une pull request est fusionnée
+par toi, ou par le superviseur si tu actives `AUTO_MERGE` (désactivé par défaut), à l'installation ou avec
+« Fusionner les PR sans moi » dans les Réglages de la page du projet, sur le front.
+
+Le superviseur fusionne la pull request d'un enfant quand :
+
+- l'enfant a fini : il ne travaille plus, il n'est pas en pause, et il n'attend ni toi ni une autre pull request ;
+- la CI de la pull request est verte. Dans un dépôt sans CI sur ses pull requests, rien ne revérifie le travail : la
+  pull request est fusionnée dès que l'enfant a fini, et au moins trois minutes après son ouverture ;
+- aucune relecture ne demande de changement, et la pull request n'est pas en conflit avec la branche principale ;
+- sa branche est celle du worktree de l'enfant.
+
+Une pull request en brouillon est d'abord marquée prête. La fusion suit `MERGE_METHOD` (`squash` par défaut) : si le
+dépôt refuse cette méthode, le superviseur ne fusionne pas autrement. Une fusion refusée s'affiche sur le front et
+part au coordinateur, qui envoie à l'enfant ce qu'il doit corriger, par exemple fusionner la branche principale dans
+la sienne après un conflit. Le superviseur réessaie dix minutes plus tard, cinq fois au plus. Une fois la pull
+request fusionnée, il supprime la session et le dossier de travail de l'enfant (`AUTO_CLEAN`, activé par défaut) ;
+Claude Code refuse de lui-même s'il reste du travail non committé ou non poussé.
 
 ## Prérequis
 
@@ -199,7 +223,7 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `ALLOW_CMDS` | | commandes de test et de lint permises sans demande, par exemple `"npm test,npm run lint"` |
 | `MAX_CHILDREN` | `2` (`3` avec `max`, `1` avec `test`) | nombre d'enfants en parallèle |
 | `COORD_MODEL`, `CHILD_MODEL` | `opus` | modèle du coordinateur et des enfants |
-| `AUTO_MERGE` | `off` | `on` : le superviseur fusionne une PR terminée dont la CI est verte |
+| `AUTO_MERGE` | `off` | `on` : le superviseur fusionne une PR terminée dont la CI est verte, ou qui n'a pas de CI ([détails](#fusion-des-pull-requests)) |
 | `MERGE_METHOD` | `squash` | `squash`, `merge` ou `rebase` |
 | `FRONT` | `on` | le front commun à tous tes projets |
 | `AUTOSTART` | `on` | le superviseur et le front repartent seuls à l'ouverture de ta session |

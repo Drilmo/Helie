@@ -36,8 +36,10 @@
 #   AUTO_MERGE=on|off
 #       off (default): you merge the PRs yourself.
 #       on           : when a child has finished and the CI of its PR is green, the supervisor merges it
-#                      itself, without tokens. Nothing is merged if changes are requested, if the PR
-#                      has a conflict, or if its branch is not the child's. Can also be set from the front.
+#                      itself, without tokens; in a repository without CI on its PRs, as soon as the child
+#                      has finished. Nothing is merged if changes are requested, if the PR has a conflict,
+#                      or if its branch is not the child's. The coordinator and the children never merge.
+#                      Can also be set from the front.
 #   MERGE_METHOD=squash|merge|rebase
 #       how the supervisor merges (default: squash). It is a project rule: if the repository refuses this
 #       method, nothing is merged another way. Can also be set from the front, with automatic merging.

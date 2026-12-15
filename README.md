@@ -25,8 +25,8 @@ permission prompts, and you no longer know which session is waiting for you.
 
 Helie gives each project a **coordinator** session that splits the work and launches **child** sessions in the
 background. Each child works in its own worktree, on its own branch, and opens its own pull request. A
-**supervisor** that uses no tokens keeps them going. A **local web page** shows everything and lets you answer
-the sessions from your Mac, or from your phone over Tailscale.
+**supervisor** that uses no tokens keeps them going and, if you allow it, merges their pull requests. A **local web
+page** shows everything and lets you answer the sessions from your Mac, or from your phone over Tailscale.
 
 ## Quick start
 
@@ -64,7 +64,8 @@ Open the coordinator's thread in the front and say what you want, in plain words
 The coordinator writes one task per need and launches two children. Each one explores the code, plans, edits,
 tests, has its work reviewed, then opens a pull request. When a child needs a permission or an answer, the front
 shows its request at the top of the home page and, once you have turned notifications on, notifies your phone. You
-open the child's page, answer, and the child goes on. You merge the pull requests, or let the supervisor merge those whose CI is green (`AUTO_MERGE=on`).
+open the child's page, answer, and the child goes on. You merge the pull requests yourself, or let the supervisor
+merge them: see [Merging pull requests](#merging-pull-requests).
 
 ## Features
 
@@ -77,7 +78,7 @@ open the child's page, answer, and the child goes on. You merge the pull request
   reviews their results. A project can live in a single repository or bring several repositories together.
 - **Children in the background.** Each one carries a task from start to finish in its own worktree, and opens a PR.
 - **A supervisor with no tokens.** It resumes sessions after a usage limit, tells you when someone is waiting for
-  you, can merge a PR whose CI is green, and cleans up after finished tasks.
+  you, merges the finished PRs if you allow it, and cleans up after finished tasks.
 - **The front.** What is waiting for you, your projects, the thread of each session. Answer and grant permissions,
   set the model, the effort and the parallelism. Notifications on your phone, scheduled tasks, and dictation
   transcribed on the Mac.
@@ -99,22 +100,47 @@ open the child's page, answer, and the child goes on. You merge the pull request
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     you(["You, on the Mac or the phone"]) <--> front["Front<br>local web page"]
     front <--> coord["Coordinator<br>Claude Code session"]
-    coord -->|launches| c1["Child 1<br>own worktree and branch"]
-    coord -->|launches| c2["Child 2<br>own worktree and branch"]
-    c1 --> pr1["Pull request"]
-    c2 --> pr2["Pull request"]
-    sup["Supervisor<br>no tokens"] -.->|resumes, notifies, merges, cleans up| coord
-    sup -.-> c1
-    sup -.-> c2
+    coord -->|launches| kids
+    subgraph kids ["Children, each in its own worktree and branch"]
+        direction LR
+        c1["Child 1"] -->|opens| pr1["Pull request"]
+        c2["Child 2"] -->|opens| pr2["Pull request"]
+    end
+    kids -->|"merged by you, or by the supervisor"| main["Main branch"]
+    sup["Supervisor<br>no tokens"] -.->|notifies| coord
+    sup -.->|resumes, merges, cleans up| kids
 ```
 
 Everything runs on your Mac. The sessions are ordinary Claude Code sessions (`claude --bg`), started with the
 agents and the workflow that the installer writes. The coordination (plan, tasks, memory, knowledge, log) lives in
 `~/.claude-coord/<project>/`. The front is a small Python server with no dependency, which listens on `127.0.0.1`
 and is published only on your Tailscale network.
+
+### Merging pull requests
+
+The coordinator and the children never merge: `gh pr merge` is denied to them. A pull request is merged by you, or
+by the supervisor if you turn on `AUTO_MERGE` (off by default), at installation or with "Merge PRs without me" in
+the project page's Settings on the front.
+
+The supervisor merges a child's pull request when:
+
+- the child has finished: it is no longer working, it is not paused, and it is waiting neither for you nor for
+  another pull request;
+- the CI of the pull request is green. In a repository without CI on its pull requests, nothing checks the work
+  again: the pull request is merged as soon as the child has finished, and at least three minutes after it was
+  opened;
+- no review asks for changes, and the pull request has no conflict with the main branch;
+- its branch is the branch of the child's worktree.
+
+A draft pull request is first marked ready. The merge uses `MERGE_METHOD` (`squash` by default): if the repository
+refuses that method, the supervisor merges no other way. A refused merge is shown on the front and passed to the
+coordinator, which sends the child what to fix, for example to merge the main branch into its own after a
+conflict. The supervisor tries again ten minutes later, five times at most. Once the pull request is merged, it
+deletes the child's session and working folder (`AUTO_CLEAN`, on by default); Claude Code refuses by itself if
+uncommitted or unpushed work remains.
 
 ## Requirements
 
@@ -198,7 +224,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `ALLOW_CMDS` | | test and lint commands allowed without asking, for example `"npm test,npm run lint"` |
 | `MAX_CHILDREN` | `2` (`3` with `max`, `1` with `test`) | number of children working in parallel |
 | `COORD_MODEL`, `CHILD_MODEL` | `opus` | model of the coordinator and of the children |
-| `AUTO_MERGE` | `off` | `on`: the supervisor merges a finished PR whose CI is green |
+| `AUTO_MERGE` | `off` | `on`: the supervisor merges a finished PR whose CI is green, or that has no CI ([details](#merging-pull-requests)) |
 | `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase` |
 | `FRONT` | `on` | the front shared by all your projects |
 | `AUTOSTART` | `on` | the supervisor and the front start again on their own when you log in |
