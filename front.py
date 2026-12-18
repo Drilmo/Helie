@@ -382,10 +382,53 @@ def consumption_of(accounts_data, items):
     try:
         sts = [it[1] if isinstance(it, (tuple, list)) else it for it in items]
         merged = [t for st in sts for t in st["raw"]["merged_ts"]]
-        return stats.consumption((accounts_data or {}).get("accounts") or [], usage_history(), merged,
-                                 stats.launched_count(sts), time.time(), last_switch(), launch_setting())
+        c = stats.consumption((accounts_data or {}).get("accounts") or [], usage_history(), merged,
+                              stats.launched_count(sts), time.time(), last_switch(), launch_setting())
+        if c and switch_effective((accounts_data or {}).get("accounts")):
+            with_auto_switch(c)
+        return c
     except Exception:
         return None
+
+
+def switch_effective(rows):
+    """La bascule automatique de compte peut-elle prendre le relais : activée, et au moins deux comptes utilisables
+    (ni désactivés ni à reconnecter). Faux si on ne sait pas le lire."""
+    try:
+        if not auto.enabled():
+            return False
+    except Exception:
+        return False
+    usable = [a for a in rows or [] if isinstance(a, dict) and not a.get("disabled") and a.get("status") != "relogin_required"]
+    return len(usable) >= 2
+
+
+def auto_switch_launch_text():
+    return _("The automatic account switch is on: launch as many children as the parallelism set for the project allows, "
+             "without looking at the usage.")
+
+
+def with_auto_switch(c):
+    """Avec la bascule automatique, le coordinateur lance sans tenir compte de l'usage : ni seuil ni règle des 80 %,
+    la bascule change de compte avant la limite. launch le dit (auto_switch, que les coordinateurs lisent dans
+    launch.json), et le verdict ne parle plus d'arrêter les lancements. Le calcul de la marge reste pour l'affichage,
+    et reprend effet si la bascule est coupée."""
+    launch = c.get("launch") if isinstance(c, dict) else None
+    if not isinstance(launch, dict):
+        return c
+    launch["auto_switch"] = True
+    launch["text"] = auto_switch_launch_text()
+    v = c.get("verdict") if isinstance(c.get("verdict"), dict) else {}
+    if launch.get("can_launch") == 0 and launch.get("switch_to") is None and v.get("kind") in ("watch", "bad"):
+        c["verdict"] = dict(v, kind="watch", title=_("Accounts nearly used up"),
+                            text=_("The automatic account switch is on, but no account has room for one more child before "
+                                   "its threshold: the children launched now may stop at the limit, and pick their task "
+                                   "back up at the reset."))
+    else:
+        c["verdict"] = dict(v, kind="ok", title=_("Launches without a usage limit"),
+                            text=_("The automatic account switch is on: the coordinators launch up to the parallelism set "
+                                   "for each project, and the switch moves to another account before the limit."))
+    return c
 
 
 def consumption_now():
@@ -416,9 +459,18 @@ def launch_record():
         return False
     with _LAUNCH_LOCK:
         c = consumption_now()
-        if not c:
-            return False
-        launch = json.loads(json.dumps(c["launch"]))
+        if c:
+            launch = json.loads(json.dumps(c["launch"]))
+        else:
+            # Pas de calcul de marge, mais la bascule prend le relais : les coordinateurs doivent quand même le savoir,
+            # sinon ils appliqueraient la règle des 80 %.
+            try:
+                rows = (accounts() or {}).get("accounts")
+            except Exception:
+                rows = None
+            if not switch_effective(rows):
+                return False
+            launch = {"auto_switch": True, "can_launch": None, "text": auto_switch_launch_text(), "at": time.time()}
         old = read_json(LAUNCH)
         if isinstance(old, dict) and _number(old.get("at")) is not None and 0 <= time.time() - old["at"] < LAUNCH_EVERY \
                 and dict((k, v) for k, v in old.items() if k != "at") == dict((k, v) for k, v in launch.items() if k != "at"):
@@ -3859,7 +3911,11 @@ def event_message(coord, lines):
         launch = launch_read()
     except Exception:
         launch = None
-    if launch and isinstance(launch.get("can_launch"), int) and not isinstance(launch.get("can_launch"), bool):
+    if launch and launch.get("auto_switch") is True:
+        text += (_(" Launches: the automatic account switch is on: launch as many children as the parallelism set for "
+                   "the project allows, without looking at the usage. This rule replaces the threshold and the %s one "
+                   "in your instruction.") % i18n.percent(80))
+    elif launch and isinstance(launch.get("can_launch"), int) and not isinstance(launch.get("can_launch"), bool):
         n = launch["can_launch"]
         how = _("set by me") if launch.get("mode") == "fixe" else _("automatic")  # i18n-ok : identifiant (mode de launch.json)
         if n >= 1:

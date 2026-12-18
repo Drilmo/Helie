@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- With the automatic account switch on and at least two usable accounts, the coordinator no longer limits its
+  launches by the usage: it launches up to the project's parallelism, and the switch moves to another account before
+  the limit. The launch stop threshold and the 80% rule apply again when the switch is off. The front says so on the
+  home page, in the weekly margin and in the events it hands to the coordinators.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
