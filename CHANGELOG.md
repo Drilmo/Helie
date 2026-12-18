@@ -7,12 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
 ### Changed
 
 - With the automatic account switch on and at least two usable accounts, the coordinator no longer limits its
   launches by the usage: it launches up to the project's parallelism, and the switch moves to another account before
   the limit. The launch stop threshold and the 80% rule apply again when the switch is off. The front says so on the
   home page, in the weekly margin and in the events it hands to the coordinators.
+- The README explains how the supervisor merges pull requests: who merges, the conditions, the repository
+  without CI, refused merges and the cleanup that follows. Its diagram shows the pull requests merged into the
+  main branch.
 
 ## [0.2.0] - 2026-12-14
 
@@ -64,5 +69,6 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.2.1]: https://github.com/Drilmo/Helie/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Drilmo/Helie/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Drilmo/Helie/releases/tag/v0.1.0
