@@ -763,6 +763,59 @@ class TestLaunchRecord(Base):
         self.assertIsNone(F.consumption_of({"accounts": []}, [{"nothing": 1}]))
         self.assertIsNone(F.consumption_of(None, None))
 
+    def two_accounts(self):
+        return {"accounts": [acc(2, 50, time.time() + 3 * DAY, True), acc(1, 10, time.time() + 5 * DAY)]}
+
+    def test_auto_switch_flag(self):
+        with mock.patch.object(F, "accounts", return_value=self.two_accounts()), \
+                mock.patch.object(F.auto, "enabled", return_value=True):
+            self.assertTrue(F.launch_record())
+        d = json.load(open(F.LAUNCH, encoding="utf-8"))
+        self.assertIs(d["auto_switch"], True)
+        self.assertEqual(d["text"], "La bascule automatique de compte est active : lance autant d'enfants que le permet "
+                                    "le nombre d'enfants en parallèle réglé pour le projet, sans regarder l'usage.")
+
+    def test_auto_switch_needs_two_usable_accounts(self):
+        with mock.patch.object(F.auto, "enabled", return_value=True):
+            self.assertTrue(F.launch_record())                      # un seul compte (setUp) : le seuil reste
+        self.assertNotIn("auto_switch", json.load(open(F.LAUNCH, encoding="utf-8")))
+        os.remove(F.LAUNCH)
+        rows = self.two_accounts()
+        rows["accounts"][1]["status"] = "relogin_required"           # le second compte ne peut pas prendre le relais
+        with mock.patch.object(F, "accounts", return_value=rows), mock.patch.object(F.auto, "enabled", return_value=True):
+            self.assertTrue(F.launch_record())
+        self.assertNotIn("auto_switch", json.load(open(F.LAUNCH, encoding="utf-8")))
+
+    def test_auto_switch_off_keeps_threshold(self):
+        with mock.patch.object(F, "accounts", return_value=self.two_accounts()), \
+                mock.patch.object(F.auto, "enabled", return_value=False):
+            self.assertTrue(F.launch_record())
+        self.assertNotIn("auto_switch", json.load(open(F.LAUNCH, encoding="utf-8")))
+
+    def test_auto_switch_without_margin(self):
+        # Pas de calcul de marge : launch.json dit quand même la bascule, sinon les coordinateurs appliqueraient les 80 %.
+        with mock.patch.object(F, "consumption_now", return_value=None), \
+                mock.patch.object(F, "accounts", return_value=self.two_accounts()), \
+                mock.patch.object(F.auto, "enabled", return_value=True):
+            self.assertTrue(F.launch_record())
+        d = json.load(open(F.LAUNCH, encoding="utf-8"))
+        self.assertEqual(set(d), {"auto_switch", "can_launch", "text", "at"})
+        self.assertIsNone(d["can_launch"])
+        os.remove(F.LAUNCH)
+        with mock.patch.object(F, "consumption_now", return_value=None), mock.patch.object(F.auto, "enabled", return_value=False):
+            self.assertFalse(F.launch_record())
+        self.assertFalse(os.path.exists(F.LAUNCH))
+
+    def test_auto_switch_verdict(self):
+        c = {"launch": {"can_launch": 0, "switch_to": None}, "verdict": {"kind": "bad", "title": "x", "text": "y"}}
+        F.with_auto_switch(c)
+        self.assertEqual((c["verdict"]["kind"], c["verdict"]["title"]), ("watch", "Comptes presque épuisés"))
+        self.assertIn("reprendront leur tâche à la réinitialisation", c["verdict"]["text"])
+        c = {"launch": {"can_launch": 0, "switch_to": 1}, "verdict": {"kind": "watch", "title": "x", "text": "y"}}
+        F.with_auto_switch(c)
+        self.assertEqual((c["verdict"]["kind"], c["verdict"]["title"]), ("ok", "Lancements sans limite d'usage"))
+        self.assertIsNone(F.with_auto_switch(None))
+
 
 class TestEventMessage(Base):
     def put(self, **kw):
@@ -792,6 +845,15 @@ class TestEventMessage(Base):
         self.put(can_launch=0, text="Ne lance plus d'enfant sur le compte 2 : il est à 91 %, au-delà du seuil de 90 % (fixé par toi).")
         self.assertIn("Lancements : n'en lance plus aucun pour l'instant et dis-le moi : il est à 91 %, au-delà du seuil de 90 % "
                       "(fixé par moi). Cette règle remplace celle des 80 % de ta consigne.", self.msg())
+
+    def test_auto_switch(self):
+        self.put(auto_switch=True, can_launch=0)
+        m = self.msg()
+        self.assertIn("Lancements : la bascule automatique de compte est active : lance autant d'enfants que le permet le "
+                      "nombre d'enfants en parallèle réglé pour le projet, sans regarder l'usage. Cette règle remplace le "
+                      "seuil et celle des 80 % de ta consigne.", m)
+        self.assertNotIn("n'en lance plus", m)
+        self.assertNotIn("au plus", m)
 
     def test_old_or_unreadable_or_unmeasured(self):
         self.put(at=time.time() - 1000)
@@ -1178,6 +1240,38 @@ class TestTexts(Cases):
         text = _template("agents/coordinator.md")
         self.assertIn("If `launch` is missing or null, or if its `can_launch` is null, apply the old rule", text)
         self.assertIn("`can_launch` counts the children launched up to `at`: subtract those you have launched since.", text)
+
+    def test_auto_switch_rule_text(self):
+        text = _template("agents/coordinator.md")
+        self.assertIn("  - If its `auto_switch` is `true`, the automatic account switch is on: launch as many children as the "
+                      "parallelism set for the project allows", text)
+        self.assertIn("the switch changes account by itself: do not warn me.", text)
+
+    def test_auto_switch_launch_line(self):
+        import ui
+        h = _plain(ui.launch_line({"auto_switch": True, "can_launch": 0, "threshold": 90}))
+        self.assertIn("Lancements", h)
+        self.assertIn("sans limite d'usage", h)
+        self.assertIn("bascule automatique de compte", h)
+        self.assertNotIn("plus aucun", h)
+
+    def test_auto_switch_threshold_note(self):
+        import ui
+        launch = {"auto_switch": True, "mode": "auto", "threshold": 90, "suggested": 90, "open": 1, "cost": 2.0, "safety": 1.5}
+        note = "il ne s'applique pas tant que la bascule automatique de compte est active"
+        self.assertIn(note, _plain(ui.marge_threshold(launch, False, "")))
+        self.assertIn(note, _plain(ui.marge_threshold(launch, True, "jeton")))
+        self.assertIn("<form", ui.marge_threshold(launch, True, "jeton"))         # le seuil reste réglable
+        self.assertIn(note, _plain(ui.marge_threshold({"auto_switch": True, "can_launch": None}, True, "jeton")))
+        self.assertNotIn(note, _plain(ui.marge_threshold(dict(launch, auto_switch=False), False, "")))
+
+    def test_auto_switch_unmeasured_section(self):
+        import ui
+        c = stats.consumption([], [], [], 0, NOW)
+        c["launch"]["auto_switch"] = True
+        t = _plain(ui.marge_section(c, False, "", NOW))
+        self.assertIn("La limite de la semaine n'est pas mesurée (claude-swap ne donne rien).", t)
+        self.assertNotIn("règle des 80", t)
 
     def test_f7_event_message_delay_sentence(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(F, "LAUNCH", os.path.join(d, "launch.json")):

@@ -3106,6 +3106,9 @@ def launch_line(launch):
     son mode. Sans lancement possible, la valeur prend le ton d'alerte : ambre si un autre compte prend le relais,
     rouge sinon. Rien quand la donnée manque ou ne se lit pas."""
     try:
+        if launch.get("auto_switch") is True:
+            return ('<dt>%s</dt><dd>%s<span class="fait-plus">%s</span></dd>'
+                    % (_("Launches"), glue(_("no usage limit")), glue(_("automatic account switch"))))
         n, top = launch.get("can_launch"), launch.get("threshold")
         if isinstance(n, bool) or not isinstance(n, int) or not isinstance(top, (int, float)):
             return ""
@@ -3187,7 +3190,8 @@ def active_account(a, now, can_act, token="", launch=None):
     if relogin:
         out.append(relogin_action(a, can_act, token))
     elif can_act:
-        links = ['<a class="lien-discret" href="/statistiques#marge">%s</a>' % _("Set the threshold")] if launch_line(launch or {}) else []
+        links = (['<a class="lien-discret" href="/statistiques#marge">%s</a>' % _("Set the threshold")]
+                 if launch_line(launch or {}) and (launch or {}).get("auto_switch") is not True else [])
         links.append('<a class="lien-discret" href="/accounts/rename?n=%d">%s</a>' % (n, _("Rename")))
         out.append('<div class="rangee ca-liens">%s</div>' % "".join(links))
     out.append("</li>")
@@ -4644,6 +4648,14 @@ def marge_threshold(launch, can_act, token):
     """Le seuil d'arrêt des lancements : le formulaire pour qui peut agir, sinon la valeur appliquée en texte."""
     if not launch:
         return ""
+    note = ""
+    if launch.get("auto_switch") is True:
+        note = '<p class="marge-texte">%s</p>' % glue(_(
+            "Launch stop threshold: not applied while the automatic account switch is on. The coordinators launch up to "
+            "the parallelism set for each project, and the switch moves to another account before the limit. The threshold "
+            "below applies again if you turn the switch off."))
+        if not isinstance(launch.get("threshold"), (int, float)) or isinstance(launch.get("threshold"), bool):
+            return note
     cost = launch.get("cost")
     rule = _("Automatic: we keep enough to finish each launched child, plus the next one, with a %d%% margin: "
              "threshold = 100 − (launched children + 1) × %s%% × %s.") % (round(((launch.get("safety") or 1.5) - 1) * 100), fr(cost),
@@ -4651,11 +4663,11 @@ def marge_threshold(launch, can_act, token):
     if launch.get("cost_default"):
         rule += " " + _("Cost per task: default value, for lack of a measurement.")
     if not can_act:
-        return '<p class="marge-texte">%s</p><p class="stat-note">%s</p>' % (_("Launch stop threshold: %s.") % glue(threshold_text(launch)), glue(rule))
+        return note + '<p class="marge-texte">%s</p><p class="stat-note">%s</p>' % (_("Launch stop threshold: %s.") % glue(threshold_text(launch)), glue(rule))
     fixed = launch.get("fixed") if isinstance(launch.get("fixed"), int) else launch.get("suggested")
     fixed = fixed if isinstance(fixed, int) and 50 <= fixed <= 100 else 90
     auto = launch.get("mode") != "fixe"  # i18n-ok : valeur de mode de l'API, identifiant
-    return ('<form class="marge-form" method="post" action="/marge/seuil"><input type="hidden" name="token" value="%s">'
+    return note + ('<form class="marge-form" method="post" action="/marge/seuil"><input type="hidden" name="token" value="%s">'
             '<fieldset><legend>%s</legend>'
             '<label class="coche"><input type="radio" name="mode" value="auto"%s><span>%s</span></label>'  # i18n-ok : valeurs de formulaire
             '<label class="coche"><input type="radio" name="mode" value="fixe"%s><span>%s'  # i18n-ok : valeur de formulaire
@@ -4769,8 +4781,10 @@ def _marge_section(c, can_act, token, now, saved=""):
     head = '<section class="groupe" id="marge"><h2 class="groupe-titre">%s</h2>' % _("Weekly margin")
     accounts = (c or {}).get("accounts") or []
     if not c or not any(a.get("pct") is not None for a in accounts):
+        switch = ((c or {}).get("launch") or {}).get("auto_switch") is True
         return head + ('<p class="vide">%s</p>%s</section>'
-                       % (_("The weekly limit is not measured (claude-swap returns nothing). The 80%% rule applies in the meantime.") % (),
+                       % (_("The weekly limit is not measured (claude-swap returns nothing).") if switch else
+                          _("The weekly limit is not measured (claude-swap returns nothing). The 80%% rule applies in the meantime.") % (),
                           marge_threshold((c or {}).get("launch"), can_act, token)))
     now = c.get("now") or now
     launch = c.get("launch") or {}
