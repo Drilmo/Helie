@@ -561,6 +561,13 @@ input[type=file]::file-selector-button{margin-right:var(--e3);min-height:44px;pa
 .bouton.danger{background:transparent;border-color:var(--rouge);color:var(--rouge);box-shadow:none}
 .bouton-principal{display:flex;width:100%;min-height:52px;border-radius:26px;margin-top:var(--e7);font-size:17px;line-height:24px}
 .rangee{display:flex;flex-wrap:wrap;gap:var(--e2);align-items:center}
+/* Les actions d'une section de l'onglet Contexte : en tête, sous le titre, des boutons et non des lignes de fichiers */
+.actions-groupe{margin:var(--e1) 0 var(--e3)}
+.bouton.action{padding:0 var(--e4) 0 var(--e3);font-weight:500}
+.bouton.action .ic{width:18px;height:18px;flex:none;color:var(--texte-2)}
+.pastille{display:inline-flex;align-items:center;min-height:20px;padding:0 var(--e2);border-radius:10px;font-size:12px;line-height:16px;
+  font-weight:600;background:var(--surface);color:var(--texte-2)}
+.pastille.ambre{background:var(--ambre-fond);color:var(--ambre)}
 .lien-discret{display:inline-flex;align-items:center;min-height:44px;padding:0;border:0;background:none;font-size:15px;line-height:20px;
   color:var(--texte-2);cursor:pointer;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--filet)}
 .ligne-age>.lien-discret{margin:-12px 0}
@@ -2234,6 +2241,7 @@ SPRITE = (
     '<symbol id="i-attend" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8.25"/><path d="M10 5.8v5"/><circle cx="10" cy="14" r="1" fill="currentColor" stroke="none"/></symbol>'
     '<symbol id="i-relire" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8.25"/><path d="M10 10V4.75A5.25 5.25 0 1 1 4.75 10z" fill="currentColor" stroke="none"/></symbol>'
     '<symbol id="i-cours" viewBox="0 0 20 20"><path d="M14.6 3.15A8.25 8.25 0 1 0 18.1 11.4"/></symbol>'
+    '<symbol id="i-trier" viewBox="0 0 20 20"><path d="M3.75 4.75h12.5l-4.75 5.5v4.5l-3 1.5v-6z"/></symbol>'
     '<symbol id="i-fusion" viewBox="0 0 20 20"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="15" r="2"/><circle cx="14.5" cy="10" r="2"/><path d="M6 7v6M6 7c0 3 3 3 6.5 3"/></symbol>'
     '<symbol id="i-arrete" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8.25"/><rect x="6.75" y="6.75" width="6.5" height="6.5" rx="1.25" fill="currentColor" stroke="none"/></symbol>'
     '<symbol id="i-resolu" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8.25"/><path d="M6.5 10.3l2.4 2.4 4.6-5"/></symbol>'
@@ -6279,6 +6287,17 @@ def section(key, title, count, rows, before="", after=""):
             % (key, title, i18n.thousands(count), ic("chevron", "chevron"), before, "".join(rows), '<p class="bloc-pied">%s</p>' % after if after else ""))
 
 
+def section_actions(items):
+    """Les actions d'une section : des boutons en tête, sous le titre, distincts des fichiers listés dessous.
+    items : [(adresse, icône, libellé, pastille HTML ou "")]."""
+    items = [it for it in items if it]
+    if not items:
+        return ""
+    return '<div class="rangee actions-groupe">%s</div>' % "".join(
+        '<a class="bouton action" href="%s">%s<span>%s</span>%s</a>' % (href, ic(icon), e(label), mark)
+        for href, icon, label, mark in items)
+
+
 def tree_rows(slug, zone, nodes, now):
     """Les lignes d'un arbre de fichiers : un dossier se déplie sur place, un fichier s'ouvre."""
     rows = []
@@ -6411,14 +6430,18 @@ def context(slug, info, token, glob, note="", now=None):
     if wrong:
         how, button = form_fix(slug, "", token, info.get("ask") or "", info.get("asked"), len(wrong))
         fix = annonce("", plural(len(wrong), "file to reformat", "files to reformat"), e(how), button)
-    shown.append(entry(file_href(slug, "memoire", ""), ic("coord", "c-discret"), _("Ask for a change to the memory"), calm=True))  # i18n-ok : valeur d'adresse
-    shown.append(entry("/p/%s/memoire" % e(slug), ic("plus", "c-discret"), _("Import memory files"), calm=True))  # i18n-ok : adresse
     cons = info.get("consolidate")
+    mark = ""
     if cons:
-        mark = ('<span class="c-calme">%s</span>' % _("asked") if cons.get("asked") is not None else
-                '<span class="c-ambre">%s</span>' % _("advised") if cons.get("advised") else "")
-        shown.append(entry("/p/%s/consolider" % e(slug), ic("memoire", "c-discret"), _("Consolidate the memory"), mark, calm=True))  # i18n-ok : adresse
-    out.append(section("memoire", _("Memory"), len(memory), shown, fix,
+        mark = ('<span class="pastille">%s</span>' % _("asked") if cons.get("asked") is not None else
+                '<span class="pastille ambre">%s</span>' % _("advised") if cons.get("advised") else "")
+    actions = section_actions([
+        (file_href(slug, "memoire", ""), "coord", _("Ask for a change"), ""),
+        ("/p/%s/memoire" % e(slug), "plus", _("Import"), ""),  # i18n-ok : adresse
+        ("/p/%s/consolider" % e(slug), "fusion", _("Consolidate"), mark) if cons else None])  # i18n-ok : adresse
+    if not shown:
+        shown.append('<li class="vide">%s</li>' % _("No memory file yet."))
+    out.append(section("memoire", _("Memory"), len(memory), shown, actions + fix,
                        _("The coordinator and the children all write here: one file per subject, and a “tache-…” file per child task. "
                          "The MEMORY.md index is given to every session as soon as it starts. The other files are recalled to it when "
                          "they relate to the message received, and can be found through search.")))
@@ -6432,8 +6455,10 @@ def context(slug, info, token, glob, note="", now=None):
                        ic("droite", "va-signe"), state))
     rows += tree_rows(slug, "fichiers", info.get("tree") or [], now)
     total = len(info.get("linked") or []) + len(info.get("tree") or [])
-    rows.append(entry("/p/%s/connaissances" % e(slug), ic("plus", "c-discret"), _("Add files, a note or a folder"), calm=True))
-    out.append(section("fichiers", _("Files"), total, rows))
+    if not rows:
+        rows.append('<li class="vide">%s</li>' % _("Files, notes or folders you add for the children appear here."))
+    out.append(section("fichiers", _("Files"), total, rows,
+                       section_actions([("/p/%s/connaissances" % e(slug), "plus", _("Add files"), "")])))  # i18n-ok : adresse
 
     outputs = info.get("outputs") or []
     n_outputs = info.get("outputs_total", len(outputs))
@@ -6446,11 +6471,12 @@ def context(slug, info, token, glob, note="", now=None):
     if n_outputs > min(len(outputs), 60):
         rows.append(entry(file_href(slug, "artefacts", ""), ic("dossier", "c-discret"),  # i18n-ok : valeur d'adresse
                           _("See all %s artifacts") % i18n.thousands(n_outputs), size_text(info.get("outputs_size") or 0), calm=True))
+    actions = ""
     if not rows:
         rows.append('<li class="vide">%s</li>' % _("The notes, analyses and reports the children write outside the code will appear here."))
     else:
-        rows.append(entry("/p/%s/tri" % e(slug), ic("dossier", "c-discret"), _("Sort the artifacts"), calm=True))  # i18n-ok : adresse
-    out.append(section("artefacts", _("Artifacts"), n_outputs, rows,
+        actions = section_actions([("/p/%s/tri" % e(slug), "trier", _("Sort the artifacts"), "")])  # i18n-ok : adresse
+    out.append(section("artefacts", _("Artifacts"), n_outputs, rows, actions,
                        after=_("The 60 most recent; all the others, folder by folder, under “See all”.") if n_outputs > 60 else ""))
     if info.get("rag"):
         out.append(rag_section(slug, info["rag"], token, now))
