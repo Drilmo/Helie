@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-20
+
 ### Changed
 
 - In the Context tab, the actions of each section are buttons at its top, under its title: Ask for a change, Import
@@ -129,6 +131,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.2.5]: https://github.com/Drilmo/Helie/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Drilmo/Helie/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Drilmo/Helie/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Drilmo/Helie/releases/tag/v0.2.2
