@@ -6274,9 +6274,9 @@ def entry(href, icon, name, right="", calm=False, go=True):
 
 def section(key, title, count, rows, before="", after=""):
     """Un groupe de fichiers : sous-titre repliable (mémorisé par data-k), annonce éventuelle, panneau, note sous le panneau."""
-    return ('<details class="groupe liste" data-k="ctx-%s" open><summary class="groupe-titre">%s <span class="nombre">· %d</span>%s</summary>'
+    return ('<details class="groupe liste" data-k="ctx-%s" open><summary class="groupe-titre">%s <span class="nombre">· %s</span>%s</summary>'
             '%s<ul class="panneau serre">%s</ul>%s</details>'
-            % (key, title, count, ic("chevron", "chevron"), before, "".join(rows), '<p class="bloc-pied">%s</p>' % after if after else ""))
+            % (key, title, i18n.thousands(count), ic("chevron", "chevron"), before, "".join(rows), '<p class="bloc-pied">%s</p>' % after if after else ""))
 
 
 def tree_rows(slug, zone, nodes, now):
@@ -6436,26 +6436,32 @@ def context(slug, info, token, glob, note="", now=None):
     out.append(section("fichiers", _("Files"), total, rows))
 
     outputs = info.get("outputs") or []
+    n_outputs = info.get("outputs_total", len(outputs))
     rows = []
     for f in outputs[:60]:
         by = '<span class="ligne-statut">%s</span>' % (_("Written by %s") % e(f["by"])) if f.get("by") else ""
         rows.append('<li><a class="ligne%s va" href="%s">%s<span class="ligne-titre">%s</span><span class="ligne-age">%s</span>%s%s</a></li>'
                     % ("" if by else " seule", file_href(slug, "artefacts", f["rel"]),
                        ic("doc", "c-calme"), e(f["name"]), short_when(f["mtime"], now), ic("droite", "va-signe"), by))
-    if len(outputs) > 60:
-        rows.append(entry(file_href(slug, "artefacts", ""), ic("dossier", "c-discret"), _("See the %d artifacts") % len(outputs), calm=True))  # i18n-ok : valeur d'adresse
+    if n_outputs > min(len(outputs), 60):
+        rows.append(entry(file_href(slug, "artefacts", ""), ic("dossier", "c-discret"),  # i18n-ok : valeur d'adresse
+                          _("See all %s artifacts") % i18n.thousands(n_outputs), size_text(info.get("outputs_size") or 0), calm=True))
     if not rows:
         rows.append('<li class="vide">%s</li>' % _("The notes, analyses and reports the children write outside the code will appear here."))
     else:
         rows.append(entry("/p/%s/tri" % e(slug), ic("dossier", "c-discret"), _("Sort the artifacts"), calm=True))  # i18n-ok : adresse
-    out.append(section("artefacts", _("Artifacts"), len(outputs), rows))
+    out.append(section("artefacts", _("Artifacts"), n_outputs, rows,
+                       after=_("The 60 most recent; all the others, folder by folder, under “See all”.") if n_outputs > 60 else ""))
     if info.get("rag"):
         out.append(rag_section(slug, info["rag"], token, now))
-    total_text = glue(plural(info.get("total", 0), "file or folder", "files and folders"))
+    n_total = info.get("total", 0)
+    total_text = glue("%s %s" % (i18n.thousands(n_total), i18n.form(n_total, "file or folder", "files and folders")))
     out.append('<p class="bloc-pied">%s</p>'
-               % ((_("%s in the files and artifacts, with no limit on their number. Everything is indexed on the Mac, without tokens.")
+               % ((_("%s in the files and artifacts, with no limit on their number. Search covers them on the Mac, without "
+                     "tokens, except logs and raw data.")
                    if info.get("complete", True) else
-                   _("More than %s in the files and artifacts, with no limit on their number. Everything is indexed on the Mac, without tokens."))
+                   _("More than %s in the files and artifacts, with no limit on their number. Search covers them on the Mac, "
+                     "without tokens, except logs and raw data."))
                   % total_text))
     return page(_("Context, %s") % slug, "\n".join(out), glob, script=True, now=now)
 
@@ -6558,6 +6564,11 @@ def rag_section(slug, rag, token, now):
                  "on the Mac and without tokens. The front keeps the base up to date every ten minutes.")))
 
 
+def files_text(n):
+    """« 2 741 fichiers », avec les milliers séparés."""
+    return "%s %s" % (i18n.thousands(n), i18n.form(n, "file", "files"))
+
+
 def sort_page(slug, scan, token, glob, note=""):
     """Le tri des artefacts : ce qui encombre sans rien apprendre, à cocher pour la corbeille du projet."""
     out = [header("/p/%s/contexte" % slug, _("Back to the project context"), _("Sort the artifacts")),
@@ -6572,8 +6583,9 @@ def sort_page(slug, scan, token, glob, note=""):
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", _("Nothing to sort"),
                                                              _("No log, raw data, temporary folder or copy in the artifacts.")))
     else:
-        kinds = (("temp", _("Temporary folders and caches")), ("cache", ""), ("raw", _("Logs and raw data")), ("dup", _("Exact copies")))
-        blocks = []
+        kinds = (("temp", _("Temporary folders and caches")), ("cache", _("Temporary folders and caches")),
+                 ("raw", _("Logs and raw data")), ("bulk", _("Logs and raw data")), ("dup", _("Exact copies")))
+        blocks = []  # [(titre, lignes)] : les genres qui partagent un titre partagent un panneau
         for kind, title in kinds:
             rows = []
             for n, g in enumerate(x for x in groups if x["kind"] == kind):
@@ -6581,9 +6593,11 @@ def sort_page(slug, scan, token, glob, note=""):
                          "cache": i18n.form(len(g["paths"]), "%d cache folder (__pycache__, node_modules…)",
                                             "%d cache folders (__pycache__, node_modules…)") % len(g["paths"]),
                          "raw": _("Logs, profiles and data over 64 KB"),
+                         "bulk": i18n.form(g.get("dirs") or 1, "%d folder holding at least 200 data files (states, measurements)",
+                                           "%d folders holding at least 200 data files each (states, measurements)") % (g.get("dirs") or 1),
                          "dup": _("copies of files that stay in the artifacts")}[kind]
-                what = "%s · %s" % (i18n.form(g["count"], "%d file", "%d files") % g["count"], size_text(g["size"]))
-                if kind == "raw":
+                what = "%s · %s" % (files_text(g["count"]), size_text(g["size"]))
+                if kind in ("raw", "bulk"):
                     shown = ["%s %s" % (top or _("root"), size_text(size)) for top, size in g.get("where", [])[:8]]
                     more = "<br>" + e(_("Mostly in: %s") % ", ".join(shown) + (" …" if len(g.get("where", [])) > 8 else ""))
                 elif kind == "dup":
@@ -6594,19 +6608,18 @@ def sort_page(slug, scan, token, glob, note=""):
                 rows.append('<li class="ligne bascule">%s<h3 class="ligne-titre"><label for="%s">%s</label></h3>'
                             '<span class="ligne-age"><input class="interrupteur" id="%s" name="g" value="%s" type="checkbox" role="switch" checked></span>'
                             '<p class="ligne-statut libre">%s%s</p></li>'
-                            % (ic("dossier" if kind in ("temp", "cache") else "doc", "c-calme"), key, e(label), key, e(g["id"]),
+                            % (ic("dossier" if kind in ("temp", "cache", "bulk") else "doc", "c-calme"), key, e(label), key, e(g["id"]),
                                e(what), more))
-            end = "</ul></section>"
-            if rows and kind == "cache" and blocks:  # sous les dossiers temporaires, dans le même panneau
-                blocks[-1] = blocks[-1][:-len(end)] + "".join(rows) + end
+            if rows and blocks and blocks[-1][0] == title:
+                blocks[-1][1].extend(rows)
             elif rows:
-                blocks.append('<section class="groupe"><h2 class="groupe-titre">%s</h2><ul class="panneau connecteurs">%s%s'
-                              % (title or _("Temporary folders and caches"), "".join(rows), end))
+                blocks.append((title, rows))
         out.append('<form method="post" action="/p/%s/tri"><input type="hidden" name="token" value="%s">%s'
                    '<button class="bouton plein bouton-principal" type="submit">%s</button></form>'
-                   % (e(slug), e(token), "".join(blocks), _("Move the selection to the trash")))
-        out.append('<p class="bloc-pied">%s</p>' % (_("In all: %s, %s.") % (i18n.form(scan["count"], "%d file", "%d files") % scan["count"],
-                                                                         size_text(scan["size"]))))
+                   % (e(slug), e(token), "".join('<section class="groupe"><h2 class="groupe-titre">%s</h2><ul class="panneau connecteurs">%s'
+                                                 '</ul></section>' % (title, "".join(rows)) for title, rows in blocks),
+                      _("Move the selection to the trash")))
+        out.append('<p class="bloc-pied">%s</p>' % (_("In all: %s, %s.") % (files_text(scan["count"]), size_text(scan["size"]))))
     if not scan.get("complete", True):
         out.append('<p class="bloc-pied">%s</p>' % _("The examination stopped after 25 seconds: what it did not reach will be "
                                                      "proposed next time."))

@@ -87,6 +87,18 @@ class TestArtifactsFilter(Base):
         self.assertFalse([k for k in found if "__pycache__" in k or "brouillons" in k])
         self.assertEqual(found["knowledge/donnees.json"][1], 1)
 
+    def test_bulk_data_folders_stay_out(self):
+        for i in range(K.BULK_DATA_FILES):
+            self.put("outputs/t1/etats/%04d.json" % i, '{"pas": %d}' % i)
+        self.put("outputs/t1/etats/lisez-moi.md", "à quoi servent ces états " * 20)
+        for i in range(K.BULK_DATA_FILES - 1):
+            self.put("outputs/t2/mesures/%04d.json" % i, '{"pas": %d}' % i)
+        self.put("knowledge/a/%s.json" % "x", "{}")
+        found = K.walk(self.base)
+        self.assertFalse([k for k in found if k.startswith("outputs/t1/etats/") and k.endswith(".json")])
+        self.assertIn("outputs/t1/etats/lisez-moi.md", found)                      # le reste du dossier entre
+        self.assertEqual(len([k for k in found if k.startswith("outputs/t2/mesures/")]), K.BULK_DATA_FILES - 1)
+
     def test_removed_files_leave_the_index(self):
         self.put("outputs/a.md", "premier compte rendu " * 50)
         b = self.put("outputs/b.md", "second compte rendu " * 50)

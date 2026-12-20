@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- The Context tab counts every artifact: its Artifacts section stopped at about 2,000 files and showed the most recent
+  of those only, not of the whole folder. It now gives the real count and size, the 60 most recent files, and a link to
+  all the others, folder by folder. The count at the bottom of the tab no longer stops after 0.6 seconds.
+
+### Changed
+
+- "Sort the artifacts" also proposes the data files of folders that hold at least 200 of them (states, measurements in
+  bulk); the other files of these folders stay. The knowledge base leaves these files out as well.
+
 ## [0.2.3] - 2026-12-20
 
 ### Fixed
