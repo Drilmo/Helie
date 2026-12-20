@@ -263,6 +263,15 @@ class TestOutputs(Tmp):
         self.assertIn("Les 60 plus récents", t)
         self.assertIn("16 000 fichiers et dossiers", t)
         self.assertIn("hors journaux et données brutes", t)
+        h = ui.context("p", dict(info, consolidate={"files": 9, "tasks_done": 30, "tasks_busy": [], "index_size": 1,
+                                                     "index_pct": 1, "advised": True, "asked": None}), "jeton", None, now=now)
+        bars = re.findall(r'<div class="rangee actions-groupe">(.*?)</div>', h)
+        self.assertEqual(len(bars), 3)                                        # Mémoire, Fichiers, Artéfacts
+        self.assertEqual(h.count('class="bouton action"'), 5)
+        self.assertIn('/p/p/tri"', bars[2])
+        self.assertIn("conseillé", plain(bars[0]))
+        for bar in bars:                                                      # en tête : avant la liste de la section
+            self.assertLess(h.index(bar), h.index('<ul class="panneau serre">', h.index(bar)))
         info.update(outputs=recent[:3], outputs_total=3)
         t = plain(ui.context("p", info, "jeton", None, now=now))
         self.assertNotIn("Voir les", t)

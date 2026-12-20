@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- In the Context tab, the actions of each section are buttons at its top, under its title: Ask for a change, Import
+  and Consolidate for the memory (with its "advised" or "asked" mark), Add files, and Sort the artifacts. They were
+  rows at the bottom of the lists, looking like the files.
+
 ## [0.2.4] - 2026-12-20
 
 ### Fixed
