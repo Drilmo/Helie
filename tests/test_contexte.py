@@ -282,8 +282,22 @@ class TestConsolidate(Tmp):
         self.assertIn("coord/memory.sh archive", text)
         self.assertIn("N'efface jamais", text)
         self.assertIn(str(F.MEMORY_INDEX_LIMIT), text)
-        with mock.patch.object(F, "CONSOLIDATE_FILES", 3):
+        with mock.patch.object(F, "CONSOLIDATE_TASKS", 2):                 # deux tâches finies : de quoi consolider
             self.assertTrue(F.consolidate_info(self.coord)["advised"])
+        with mock.patch.object(F, "CONSOLIDATE_TASKS", 3):
+            self.assertFalse(F.consolidate_info(self.coord)["advised"])
+
+    def test_not_advised_once_consolidated(self):
+        for i in range(60):                                                  # les fichiers par thème qu'elle a laissés
+            memfile.new(self.coord, "theme-%d" % i, "project", "thème %d" % i)
+        memfile.new(self.coord, "tache-fini", "project", "fini")
+        index = os.path.join(self.coord, "project", "MEMORY.md")
+        with open(index, "a", encoding="utf-8") as f:                        # rempli à 90 %, sous sa limite
+            f.write("x" * max(0, int(F.MEMORY_INDEX_LIMIT * 0.9) - os.path.getsize(index)))
+        self.assertFalse(F.consolidate_info(self.coord)["advised"])
+        with open(index, "a", encoding="utf-8") as f:                        # au-delà de sa limite
+            f.write("x" * (F.MEMORY_INDEX_LIMIT // 5))
+        self.assertTrue(F.consolidate_info(self.coord)["advised"])
 
     def test_archive(self):
         memfile.new(self.coord, "tache-a", "project", "a")

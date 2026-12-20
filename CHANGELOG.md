@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - "Sort the artifacts" also proposes the data files of folders that hold at least 200 of them (states, measurements in
   bulk); the other files of these folders stay. The knowledge base leaves these files out as well.
+- "Consolidate the memory" is advised from 20 memories of finished tasks, or when MEMORY.md is over its limit. It
+  was advised past 40 memory files or an index three quarters full, and stayed so after a consolidation, whose theme
+  files kept the count high.
 
 ## [0.2.3] - 2026-12-20
 

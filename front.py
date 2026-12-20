@@ -3372,7 +3372,8 @@ def tri_apply(coord, ids, busy=(), now=None):
 # ---------------------------------------------------------------------------
 # Consolidation de la mémoire : demandée au coordinateur
 # ---------------------------------------------------------------------------
-CONSOLIDATE_FILES = 40      # au-delà de ce nombre de fichiers, ou d'un index plein aux trois quarts, elle est conseillée
+CONSOLIDATE_TASKS = 20      # conseillée à partir de ce nombre de mémoires de tâches finies, ou d'un index au-delà de sa limite
+                            # (ce que la consolidation règle ; les fichiers par thème qu'elle laisse ne comptent pas)
 CONSOLIDATE_ASKED = {}      # projet -> instant de la demande faite au coordinateur
 CONSOLIDATE_WAIT = 60 * 60  # le temps de le laisser faire avant de reproposer le bouton
 
@@ -3395,7 +3396,7 @@ def consolidate_info(coord):
     pct = int(100 * index_size / MEMORY_INDEX_LIMIT) if MEMORY_INDEX_LIMIT else 0
     done = [n for n in tasks if n not in busy]
     return {"files": len(names), "tasks_done": len(done), "tasks_busy": sorted(n for n in tasks if n in busy),
-            "index_size": index_size, "index_pct": pct, "advised": len(names) > CONSOLIDATE_FILES or pct >= 75}
+            "index_size": index_size, "index_pct": pct, "advised": len(done) >= CONSOLIDATE_TASKS or pct >= 100}
 
 
 def consolidate_request(coord, info):
