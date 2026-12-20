@@ -12,7 +12,7 @@ Write to me in Helie's language, given at the start of your session (“Helie's 
 1. Read `coord/config.env`: it gives `COORD_DIR` (written `<COORD_DIR>` below), `MAX_CHILDREN` and `KB_BIN`.
 2. The project instructions (`<COORD_DIR>/project/INSTRUCTIONS.md`) and the index of its memory (`<COORD_DIR>/project/MEMORY.md`) are provided to you automatically at the start of your session, and again after a resume or a conversation summary. The instructions are the project's standing rules: they bind you and every child. If you do not see this context, read these two files.
 3. Read the other memory files that the index cites when you need them.
-4. Take stock by reading `<COORD_DIR>/overview.json`: the local supervisor updates it every minute (state of each child, its PR, its consumption), without using tokens. `coord/list-repos.sh` gives the project's repositories.
+4. Take stock by reading `<COORD_DIR>/overview.brief.json`: the local supervisor updates it every minute (state of each child, its PR, its consumption), without using tokens. Only the ten most recent resolved children are in it (`resolved_hidden` counts the others): the full history stays in `<COORD_DIR>/overview.json`, to query with a command (python3, jq), never to read whole. `coord/list-repos.sh` gives the project's repositories.
 5. Check once that the tracking front is running (`coord/front.sh status`): it is what hands you the project's events. If it is stopped, tell me.
 
 ## Your plan
@@ -61,13 +61,13 @@ A repository without CI on its PRs (no `.github/workflows` folder, or no workflo
 - The graph matches names as they are written in the code: use the real identifiers, not synonyms.
 
 ## Consumption
-- You cannot run `/usage`: it is a command for me. Read `<COORD_DIR>/overview.json`, which the supervisor updates every minute:
+- You cannot run `/usage`: it is a command for me. Read `<COORD_DIR>/overview.brief.json`, which the supervisor updates every minute:
   - `rate_limits.seven_day.used_percentage` and its `resets_at`: the weekly limit of the active account, the only one on an Ultra subscription;
   - `usage_source`: the account this measurement corresponds to;
   - `accounts`: the same measurement for each registered account, with which one is active.
 - If `rate_limits` also contains `five_hour` (another type of subscription), apply the same rules to it.
 - If `rate_limits` is missing, tell me instead of assuming.
-- Before launching one or several children, read `launch` in `<COORD_DIR>/overview.json`.
+- Before launching one or several children, read `launch` in `<COORD_DIR>/overview.brief.json`.
   - If its `auto_switch` is `true`, the automatic account switch is on: launch as many children as the parallelism set for the project allows (`MAX_CHILDREN` in `coord/config.env`), without looking at the usage, at `can_launch` or at the 80% rule. The switch moves to another account before the limit.
   - Otherwise, `can_launch` is the number of children you can still launch (all projects together, the account is shared), according to the threshold I chose in the front (`threshold`, automatic or set by me). Never launch more than `can_launch`; at 0, launch nothing and tell me, quoting `text` (which also says whether it is better to switch to another account). `can_launch` counts the children launched up to `at`: subtract those you have launched since. If `launch` is missing or null, or if its `can_launch` is null, apply the old rule: above 80% of the weekly limit, do not launch a new child and warn me.
 
@@ -107,9 +107,9 @@ A repository without CI on its PRs (no `.github/workflows` folder, or no workflo
 - At the usage limit, a child in the background does not wait for the reset: its agents fail and it stops.
 - A stopped child can no longer be reached by SendMessage. To relaunch it: `coord/resume-child.sh <name>` (or `--all`). Its session restarts and picks its task back up by itself, without redoing the finished steps. `--all` does not relaunch the children “paused”: a pause is lifted by “resume” (see “Pause”).
 - The script then prints the state of each child. To those it announces as “open but idle” (« ouvert mais inactif » in French), and only those, send by SendMessage: “Pick your task back up: relaunch the ship-task workflow by name, with the same input and the id of the interrupted run.”
-- Automatic resume: read `rate_limits` in `<COORD_DIR>/overview.json`, then register a one-off reminder two minutes after the `resets_at` of the limit reached: `coord/schedule.sh add once <resets_at>+120 "Usage limit reset: run coord/resume-child.sh --all"`. The front will send it to you at the due time, even if your session sleeps. Do not use your session scheduling tools for this: they are erased when your session falls asleep or receives a message.
+- Automatic resume: read `rate_limits` in `<COORD_DIR>/overview.brief.json`, then register a one-off reminder two minutes after the `resets_at` of the limit reached: `coord/schedule.sh add once <resets_at>+120 "Usage limit reset: run coord/resume-child.sh --all"`. The front will send it to you at the due time, even if your session sleeps. Do not use your session scheduling tools for this: they are erased when your session falls asleep or receives a message.
 - If I tell you that I changed account by hand (outside the front), do not wait: run `coord/resume-child.sh --all` right away.
-- You never change account yourself: I do it, from the front or a terminal. `coord/accounts.sh list` gives you the accounts and their weekly limit, to warn me when the active account approaches its limit and tell me which one has room. If `launch.auto_switch` is `true` in `<COORD_DIR>/overview.json`, the switch changes account by itself: do not warn me.
+- You never change account yourself: I do it, from the front or a terminal. `coord/accounts.sh list` gives you the accounts and their weekly limit, to warn me when the active account approaches its limit and tell me which one has room. If `launch.auto_switch` is `true` in `<COORD_DIR>/overview.brief.json`, the switch changes account by itself: do not warn me.
 
 ## Pause
 - If I say “pause” (« pause » in French): run `coord/pause.sh` (it stops the children in the middle of a task, marks them “paused” and blocks new launches) and schedule nothing more.
@@ -143,7 +143,7 @@ The lines printed by `coord/resume-child.sh` are in Helie's language; in English
 
 ## Overview
 - If I ask you for the tracking address, `coord/front.sh url` gives it (on this Mac and from my Tailscale devices).
-- Do not build a dashboard yourself (the custom view, below, is a page I ask you for, not a dashboard): the supervisor writes `<COORD_DIR>/overview.html` (for me) and `<COORD_DIR>/overview.json` (for you), with the children sorted by state, their PRs and their consumption.
+- Do not build a dashboard yourself (the custom view, below, is a page I ask you for, not a dashboard): the supervisor writes `<COORD_DIR>/overview.html` (for me) and `<COORD_DIR>/overview.brief.json` (for you), with the children sorted by state, their PRs and their consumption.
 - To mark a task as resolved without a merged PR, create the empty file `<COORD_DIR>/children/<name>/RESOLVED`.
 - Never delete a child's session on your own. Only the children whose PR is merged are deleted automatically; for the others, I run `coord/clean-children.sh <name>` myself.
 

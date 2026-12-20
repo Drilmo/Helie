@@ -11,6 +11,7 @@ gardent, tient leur date et leur ligne dans l'index MEMORY.md. Il ne consomme au
   memfile.py --dir <COORD_DIR> check [<nom> …]                   ce qui s'écarte de la forme
   memfile.py --dir <COORD_DIR> list                              les fichiers, leur type, leur sujet
   memfile.py --dir <COORD_DIR> dates                             pose la date des fichiers qui n'en ont pas encore
+  memfile.py --dir <COORD_DIR> archive <nom> [<nom> …]           range des fichiers à la corbeille du projet, hors de l'index
   memfile.py --dir <COORD_DIR> format                            rappel de la forme
 
 La forme d'un fichier :
@@ -370,6 +371,38 @@ def index_add(coord, name, title, description, section):
     return True
 
 
+def archive(coord, names_):
+    """Range des fichiers de mémoire à la corbeille du projet (<COORD_DIR>/corbeille/), datés, et retire leurs lignes
+    de l'index. Rien n'est effacé. Renvoie [(nom, chemin dans la corbeille)] ; lève ValueError pour un nom inconnu."""
+    known = set(names(coord))
+    wanted = []
+    for raw in names_:
+        name = os.path.basename(raw.strip())
+        name = name if name.endswith(".md") else name + ".md"
+        if name == INDEX:
+            raise ValueError(_("The MEMORY.md index is not archived: rewrite it instead."))
+        if name not in known:
+            raise ValueError(_("Unknown memory file: %s") % name)
+        if name not in wanted:
+            wanted.append(name)
+    trash = os.path.join(coord, "corbeille")  # i18n-ok : identifiant (nom de dossier rangé sur le disque, comme le front)
+    os.makedirs(trash, exist_ok=True)
+    day, done = time.strftime("%Y%m%d-%H%M%S-"), []
+    path = os.path.join(base(coord), INDEX)
+    with locked(coord):
+        for name in wanted:
+            target = os.path.join(trash, day + name)
+            os.replace(os.path.join(base(coord), name), target)
+            done.append((name, target))
+        text = read(path)
+        if text:
+            gone = [n for n, __ in done]
+            keep = [ln for ln in text.split("\n") if not (ln.lstrip().startswith(("-", "*")) and any(cited(ln, n) for n in gone))]
+            if len(keep) != len(text.split("\n")):
+                write(path, "\n".join(keep))
+    return done
+
+
 def index_line(coord, name):
     """Ajoute à l'index la ligne d'un fichier dont l'en-tête est en règle. Renvoie sa rubrique, ou '' si rien n'a changé."""
     head, _body = split(read(os.path.join(base(coord), name)))
@@ -649,6 +682,12 @@ def main(argv):
             if said:
                 print(said)
             return 3 if bad_form(said) else 0
+        if cmd == "archive":
+            if not args:
+                raise ValueError(_("Usage: archive <name> [<name> …]"))
+            for name, target in archive(coord, args):
+                print(_("%s: moved to the project trash (%s), its index line removed.") % (name, target))
+            return 0
         if cmd == "dates":
             done = fill_dates(coord)
             if done:

@@ -16,6 +16,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -6388,6 +6389,7 @@ def context(slug, info, token, glob, note="", now=None):
     out = [header("/", _("All projects"), slug, settings_button(slug)), tabs(slug, "contexte")]
     if note:
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
+    out.append(rag_banner(slug, info.get("rag")))
 
     count = info.get("instructions", 0)
     out.append(section("instructions", _("Instructions"), 1 if count else 0, [
@@ -6411,6 +6413,11 @@ def context(slug, info, token, glob, note="", now=None):
         fix = annonce("", plural(len(wrong), "file to reformat", "files to reformat"), e(how), button)
     shown.append(entry(file_href(slug, "memoire", ""), ic("coord", "c-discret"), _("Ask for a change to the memory"), calm=True))  # i18n-ok : valeur d'adresse
     shown.append(entry("/p/%s/memoire" % e(slug), ic("plus", "c-discret"), _("Import memory files"), calm=True))  # i18n-ok : adresse
+    cons = info.get("consolidate")
+    if cons:
+        mark = ('<span class="c-calme">%s</span>' % _("asked") if cons.get("asked") is not None else
+                '<span class="c-ambre">%s</span>' % _("advised") if cons.get("advised") else "")
+        shown.append(entry("/p/%s/consolider" % e(slug), ic("memoire", "c-discret"), _("Consolidate the memory"), mark, calm=True))  # i18n-ok : adresse
     out.append(section("memoire", _("Memory"), len(memory), shown, fix,
                        _("The coordinator and the children all write here: one file per subject, and a “tache-…” file per child task. "
                          "The MEMORY.md index is given to every session as soon as it starts. The other files are recalled to it when "
@@ -6439,7 +6446,11 @@ def context(slug, info, token, glob, note="", now=None):
         rows.append(entry(file_href(slug, "artefacts", ""), ic("dossier", "c-discret"), _("See the %d artifacts") % len(outputs), calm=True))  # i18n-ok : valeur d'adresse
     if not rows:
         rows.append('<li class="vide">%s</li>' % _("The notes, analyses and reports the children write outside the code will appear here."))
+    else:
+        rows.append(entry("/p/%s/tri" % e(slug), ic("dossier", "c-discret"), _("Sort the artifacts"), calm=True))  # i18n-ok : adresse
     out.append(section("artefacts", _("Artifacts"), len(outputs), rows))
+    if info.get("rag"):
+        out.append(rag_section(slug, info["rag"], token, now))
     total_text = glue(plural(info.get("total", 0), "file or folder", "files and folders"))
     out.append('<p class="bloc-pied">%s</p>'
                % ((_("%s in the files and artifacts, with no limit on their number. Everything is indexed on the Mac, without tokens.")
@@ -6447,6 +6458,202 @@ def context(slug, info, token, glob, note="", now=None):
                    _("More than %s in the files and artifacts, with no limit on their number. Everything is indexed on the Mac, without tokens."))
                   % total_text))
     return page(_("Context, %s") % slug, "\n".join(out), glob, script=True, now=now)
+
+
+RAG_ACTIONS = {"ollama": N_("Open Ollama"), "modele": N_("Install the model"), "maj": N_("Update now"),  # i18n-ok : clés = valeurs d'action
+               "reconstruire": N_("Rebuild the base"), "verifier": N_("Check")}  # i18n-ok : clés = valeurs d'action
+
+
+def rag_button(slug, action, token, plain=False, fields=()):
+    return post_button("/p/%s/recherche" % slug, _(RAG_ACTIONS[action]), token, (("action", action),) + tuple(fields),  # i18n-ok : RAG_ACTIONS vient de N_()
+                       cls="bouton plein" if plain else "bouton")
+
+
+def rag_banner(slug, rag):
+    """En tête de l'onglet Contexte, quand la recherche ne marche pas entièrement : une ligne qui mène à son panneau."""
+    st = (rag or {}).get("state") or {}
+    if st.get("kind") not in ("bad", "watch"):
+        return ""
+    return annonce("bad" if st["kind"] == "bad" else "", e(st["title"]), "",
+                   '<a class="lien-discret" href="#recherche">%s</a>' % _("See the search"))
+
+
+def rag_section(slug, rag, token, now):
+    """Le panneau « Recherche » de l'onglet Contexte : si elle marche, par mots-clés et par le sens, et de quoi la relancer."""
+    h, progress, st = rag.get("health") or {}, rag.get("progress") or {}, rag.get("state") or {}
+    kind = {"ok": "ok", "bad": "bad", "run": "run"}.get(st.get("kind"), "")
+    buttons = "".join(rag_button(slug, a, token, i == 0) for i, a in enumerate(st.get("actions") or [])) if token else ""
+    text = e(st.get("text") or "")
+    if st.get("last_error"):
+        text += " " + e(_("The last update stopped on an error: %s.") % st["last_error"])
+    out = [annonce(kind, e(st.get("title") or ""), text, '<div class="rangee">%s</div>' % buttons if buttons else "")]
+    facts = []
+    if h and not h.get("error"):
+        if h.get("keywords") is not None:
+            facts.append("<dt>%s</dt><dd>%s</dd>" % (_("By keywords"), _("works") if h["keywords"] else
+                                                     '<span class="c-rouge">%s</span>' % _("does not work")))
+        if h.get("semantic_off"):
+            meaning = _("turned off for this project")
+        elif h.get("semantic"):
+            meaning = _("works, model %s") % e(h.get("model") or "")
+            if isinstance(h.get("embed_ms"), int):
+                meaning += '<span class="fait-plus">%s</span>' % (_("a vector in %s ms") % i18n.thousands(h["embed_ms"]))
+        else:
+            meaning = '<span class="c-ambre">%s</span>' % e(h.get("semantic_why") or _("unavailable"))
+        facts.append("<dt>%s</dt><dd>%s</dd>" % (_("By meaning"), meaning))
+        want, have = h.get("wanted") or 0, h.get("vectors") or 0
+        if want and not h.get("semantic_off"):
+            facts.append("<dt>%s</dt><dd>%s<span class=\"fait-plus\">%s</span></dd>"
+                         % (_("Vectors"), nb(i18n.percent(min(100, int(100 * have / want)))),
+                            _("%s of %s passages") % (i18n.thousands(have), i18n.thousands(want))))
+        n_files = h.get("files") or 0
+        base = "%s %s" % (i18n.thousands(n_files), i18n.form(n_files, "file", "files"))
+        extra = []
+        if h.get("words_only"):
+            extra.append(_("%s by keywords only") % i18n.thousands(h["words_only"]))
+        if h.get("db_bytes"):
+            extra.append(size_text(h["db_bytes"]))
+        facts.append("<dt>%s</dt><dd>%s%s</dd>" % (_("In the base"), glue(base),
+                                                   '<span class="fait-plus">%s</span>' % e(", ".join(extra)) if extra else ""))
+    if progress.get("running"):
+        phase = _("computing the vectors") if progress.get("phase") == "vectors" else _("reading the files")
+        facts.append("<dt>%s</dt><dd>%s<span class=\"fait-plus\">%s</span></dd>"
+                     % (_("Update"), _("in progress"), e(phase)))
+    elif isinstance(progress.get("ended"), (int, float)):
+        facts.append("<dt>%s</dt><dd>%s</dd>" % (_("Last update"), short_when(progress["ended"], now)))
+    if isinstance((h or {}).get("checked"), (int, float)):
+        facts.append("<dt>%s</dt><dd>%s</dd>" % (_("Checked"), short_when(h["checked"], now)))
+    if facts:
+        out.append('<div class="panneau panneau-texte"><dl class="faits">%s</dl></div>' % "".join(facts))
+    rows = []
+    if token:
+        auto = rag.get("auto")
+        rows.append('<li class="ligne bascule">%s<h3 class="ligne-titre"><label for="rag-auto">%s</label></h3>'
+                    '<span class="ligne-age"><form method="post" action="/p/%s/recherche"><input type="hidden" name="token" value="%s">'
+                    '<input type="hidden" name="action" value="auto"><input type="hidden" name="valeur" value="%s">'
+                    '<input class="interrupteur" id="rag-auto" type="checkbox" role="switch"%s onchange="this.form.submit()"></form></span>'
+                    '<p class="ligne-statut libre">%s</p></li>'
+                    % (ic("cours", "c-calme"), _("Open Ollama again when it stops"), e(slug), e(token), "off" if auto else "on",
+                       " checked" if auto else "",
+                       _("Checked every minute, for all projects. Search by meaning needs it; keyword search does not.")))
+    steps = [
+        _("Ollama does not respond: Open Ollama, or in a terminal: open -a Ollama."),
+        _("The model is missing: Install the model, or in a terminal: ollama pull bge-m3."),
+        _("Vectors are missing or the results seem old: Update now, or in the project folder: coord/kb.sh index."),
+        _("Errors, or the base seems damaged: Rebuild the base. The old one goes to the project trash; keyword search comes "
+          "back within minutes, search by meaning once the vectors are computed."),
+        _("To check by hand, in the project folder: coord/kb.sh status, then coord/kb.sh search \"a question\"."),
+    ]
+    tools = ""
+    if token:
+        tools = '<div class="rangee">%s</div>' % "".join(
+            rag_button(slug, a, token) for a in ("verifier", "maj", "reconstruire") if a not in (st.get("actions") or []))
+    rows.append('<li><details class="suite"><summary class="ligne seule">%s<span class="ligne-titre c-discret">%s</span></summary>'
+                '<div class="panneau-texte">%s%s</div></details></li>'
+                % (ic("chevron", "c-discret"), _("If search has a problem"), bullet_list(steps), tools))
+    return ('<details class="groupe liste" id="recherche" data-k="ctx-recherche" open><summary class="groupe-titre">%s%s</summary>'
+            '%s<ul class="panneau serre">%s</ul><p class="bloc-pied">%s</p></details>'
+            % (_("Search in the base"), ic("chevron", "chevron"), "".join(out), "".join(rows),
+               _("The coordinator and the children search the memory, the files and the artifacts by keywords and by meaning, "
+                 "on the Mac and without tokens. The front keeps the base up to date every ten minutes.")))
+
+
+def sort_page(slug, scan, token, glob, note=""):
+    """Le tri des artefacts : ce qui encombre sans rien apprendre, à cocher pour la corbeille du projet."""
+    out = [header("/p/%s/contexte" % slug, _("Back to the project context"), _("Sort the artifacts")),
+           '<p class="intro">%s</p>'
+           % _("Besides their reports, the children leave in the artifacts logs, raw measurements, temporary folders and exact "
+               "copies. What you tick goes to the project trash, on the Mac: nothing is deleted, you can put it back from the "
+               "Finder, and search no longer sees it.")]
+    if note:
+        out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
+    groups = scan.get("groups") or []
+    if not groups:
+        out.append('<ul class="lignes haut">%s</ul>' % notice("ok", _("Nothing to sort"),
+                                                             _("No log, raw data, temporary folder or copy in the artifacts.")))
+    else:
+        kinds = (("temp", _("Temporary folders and caches")), ("cache", ""), ("raw", _("Logs and raw data")), ("dup", _("Exact copies")))
+        blocks = []
+        for kind, title in kinds:
+            rows = []
+            for n, g in enumerate(x for x in groups if x["kind"] == kind):
+                label = {"temp": g["label"] + "/",
+                         "cache": i18n.form(len(g["paths"]), "%d cache folder (__pycache__, node_modules…)",
+                                            "%d cache folders (__pycache__, node_modules…)") % len(g["paths"]),
+                         "raw": _("Logs, profiles and data over 64 KB"),
+                         "dup": _("copies of files that stay in the artifacts")}[kind]
+                what = "%s · %s" % (i18n.form(g["count"], "%d file", "%d files") % g["count"], size_text(g["size"]))
+                if kind == "raw":
+                    shown = ["%s %s" % (top or _("root"), size_text(size)) for top, size in g.get("where", [])[:8]]
+                    more = "<br>" + e(_("Mostly in: %s") % ", ".join(shown) + (" …" if len(g.get("where", [])) > 8 else ""))
+                elif kind == "dup":
+                    more = "<br>" + e(", ".join(os.path.basename(p) for p in g["paths"][:12]) + (" …" if len(g["paths"]) > 12 else ""))
+                else:
+                    more = ""
+                key = "g-%s-%d" % (kind, n)
+                rows.append('<li class="ligne bascule">%s<h3 class="ligne-titre"><label for="%s">%s</label></h3>'
+                            '<span class="ligne-age"><input class="interrupteur" id="%s" name="g" value="%s" type="checkbox" role="switch" checked></span>'
+                            '<p class="ligne-statut libre">%s%s</p></li>'
+                            % (ic("dossier" if kind in ("temp", "cache") else "doc", "c-calme"), key, e(label), key, e(g["id"]),
+                               e(what), more))
+            end = "</ul></section>"
+            if rows and kind == "cache" and blocks:  # sous les dossiers temporaires, dans le même panneau
+                blocks[-1] = blocks[-1][:-len(end)] + "".join(rows) + end
+            elif rows:
+                blocks.append('<section class="groupe"><h2 class="groupe-titre">%s</h2><ul class="panneau connecteurs">%s%s'
+                              % (title or _("Temporary folders and caches"), "".join(rows), end))
+        out.append('<form method="post" action="/p/%s/tri"><input type="hidden" name="token" value="%s">%s'
+                   '<button class="bouton plein bouton-principal" type="submit">%s</button></form>'
+                   % (e(slug), e(token), "".join(blocks), _("Move the selection to the trash")))
+        out.append('<p class="bloc-pied">%s</p>' % (_("In all: %s, %s.") % (i18n.form(scan["count"], "%d file", "%d files") % scan["count"],
+                                                                         size_text(scan["size"]))))
+    if not scan.get("complete", True):
+        out.append('<p class="bloc-pied">%s</p>' % _("The examination stopped after 25 seconds: what it did not reach will be "
+                                                     "proposed next time."))
+    if scan.get("busy"):
+        out.append('<p class="bloc-pied">%s</p>' % (_("Left aside, the folders of the children still in progress: %s.")
+                                                    % e(", ".join(scan["busy"]))))
+    return page(_("Sort the artifacts, %s") % slug, "\n".join(out), glob)
+
+
+def consolidate_page(slug, info, ask, token, glob):
+    """La consolidation de la mémoire : ce que le coordinateur fera, puis le bouton pour la lui demander."""
+    out = [header("/p/%s/contexte" % slug, _("Back to the project context"), _("Consolidate the memory")),
+           '<p class="intro">%s</p>'
+           % _("Every child task leaves a memory file. Once the tasks are finished, the coordinator can group these files by "
+               "theme, keep what the next tasks still need, and bring the MEMORY.md index back under its limit.")]
+    facts = ["<dt>%s</dt><dd>%s</dd>" % (_("Memory files"), i18n.thousands(info["files"])),
+             "<dt>%s</dt><dd>%s</dd>" % (_("Finished tasks"), i18n.thousands(info["tasks_done"])),
+             "<dt>%s</dt><dd>%s<span class=\"fait-plus\">%s</span></dd>"
+             % (_("MEMORY.md index"), nb(i18n.percent(info["index_pct"])), _("of its limit"))]
+    if info.get("tasks_busy"):
+        facts.append("<dt>%s</dt><dd>%s</dd>" % (_("Left alone"), e(", ".join(info["tasks_busy"]))))
+    out.append('<div class="panneau panneau-texte"><dl class="faits">%s</dl></div>' % "".join(facts))
+    steps = [_("the memories of finished tasks are grouped by theme into a few files: decisions and their reasons, conventions, "
+               "pitfalls and their solution, references (PRs, files, commands);"),
+             _("the step-by-step story, already in git and in the PRs, is dropped;"),
+             _("the memories of the tasks in progress, your rules (feedback) and the references stay as they are;"),
+             _("each merged file goes to the project trash, on the Mac: nothing is deleted;"),
+             _("the MEMORY.md index is rewritten under its limit.")]
+    out.append('<div class="panneau panneau-texte">%s</div>' % bullet_list(steps))
+    asked = info.get("asked")
+    if asked is not None:
+        when = _("just now") if asked < 60 else _("%s ago") % nb(since(asked))
+        action = notice("run", _("Asked of the coordinator %s") % when, _("It works on it in its thread, in several turns if needed."),
+                        '<a class="lien-discret" href="/p/%s/coordinateur">%s</a>' % (e(slug), _("See its thread")))
+    elif ask == "terminal":
+        action = notice("", _("The coordinator runs in a terminal on the Mac"), _("Ask it there to consolidate the memory."))
+    elif token and ask in ("send", "start"):
+        hint = (_("The coordinator is not started: it will be started for this.") if ask == "start" else
+                _("The coordinator takes care of it on its next turn."))
+        action = notice("", _("This uses tokens"), e(hint + " " + _("The bigger the memory, the more it reads.")),
+                        post_button("/p/%s/consolider" % slug, _("Start and consolidate") if ask == "start" else _("Ask for the consolidation"),
+                                    token, cls="bouton plein"))
+    else:
+        action = ""
+    if action:
+        out.append('<ul class="lignes haut">%s</ul>' % action)
+    return page(_("Consolidate the memory, %s") % slug, "\n".join(out), glob)
 
 
 def folder(slug, zone, rel, label, dirs, files, glob, now=None, token="", note="", ask=""):

@@ -2907,9 +2907,469 @@ def import_memory(coord, items, replace):
 
 def context_page(slug, coord, note=""):
     info = context_info(coord)
+    root = project_roots().get(slug)
     if any(f.get("forme") for f in info["memory"]):  # de quoi proposer la remise en forme par le coordinateur
-        info["ask"], info["asked"] = coordinator_ask(project_roots().get(slug)), form_asked(slug)
+        info["ask"], info["asked"] = coordinator_ask(root), form_asked(slug)
+    if root:
+        try:
+            info["rag"] = rag_info(root, coord)
+        except Exception:
+            info["rag"] = None
+    try:
+        info["consolidate"] = dict(consolidate_info(coord), asked=consolidate_asked(slug))
+    except OSError:
+        info["consolidate"] = None
     return ui.context(slug, info, TOKEN, global_info(), note)
+
+
+# ---------------------------------------------------------------------------
+# Recherche dans la base (RAG) : son état, sa mise à jour, Ollama
+# ---------------------------------------------------------------------------
+# kb cherche par mots-clés (SQLite, toujours là) et par le sens (des vecteurs calculés en local par Ollama). Le front
+# tient la base de chaque projet à jour, vecteurs compris, rouvre Ollama s'il ne répond plus (si tu le permets), et dit
+# dans l'onglet Contexte si la recherche marche, avec de quoi la relancer.
+KB_EVERY = 600         # secondes : la base de chaque projet est remise à jour au moins aussi souvent, vecteurs compris
+KB_RETRY = 180         # une mise à jour qui a laissé des vecteurs à calculer est relancée après ce délai
+KB_HEALTH_TTL = 300    # l'état lu par « kb health » vaut ce temps-là (il essaie les deux recherches pour de vrai)
+OLLAMA_RETRY = 600     # Ollama est rouvert au plus une fois par ce délai
+OLLAMA_APP = "/Applications/Ollama.app"
+RAG_SETTINGS = os.path.join(FRONT, "rag.json")
+_KB = {}               # dossier de coordination -> {"t": instant de la lecture, "health": état}
+_KB_RUN = {}           # dossier de coordination -> instant du dernier lancement d'une mise à jour
+_OLLAMA = {"started": 0.0, "pull": None}
+_KB_LOCK = threading.Lock()
+
+
+def rag_settings():
+    d = read_json(RAG_SETTINGS)
+    return {"auto_ollama": not (isinstance(d, dict) and d.get("auto_ollama") is False)}
+
+
+def save_rag_settings(**changes):
+    d = rag_settings()
+    d.update(changes)
+    write_text(RAG_SETTINGS, json.dumps(d))
+
+
+def ollama_bin():
+    """Le programme ollama : dans le PATH, à ses places habituelles ou dans l'application ; None s'il n'y est pas."""
+    extra = os.pathsep.join(["/usr/local/bin", "/opt/homebrew/bin", os.path.join(OLLAMA_APP, "Contents", "Resources")])
+    return shutil.which("ollama", path=tool_env().get("PATH", "") + os.pathsep + extra)
+
+
+def ollama_installed():
+    return os.path.isdir(OLLAMA_APP) or bool(ollama_bin())
+
+
+def ollama_start():
+    """Ouvre Ollama sans fenêtre : l'application si elle est là, sinon « ollama serve ». Vrai si c'est lancé."""
+    _OLLAMA["started"] = time.time()
+    try:
+        if os.path.isdir(OLLAMA_APP):
+            return subprocess.run(["open", "-g", "-a", OLLAMA_APP], timeout=20, capture_output=True).returncode == 0
+        b = ollama_bin()
+        if b:
+            launch([b, "serve"], HOME)
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def ollama_pull(model):
+    """Télécharge le modèle de la recherche par le sens, en arrière-plan. Vrai si c'est lancé."""
+    b = ollama_bin()
+    if not b or not model or ollama_pulling():
+        return False
+    try:
+        proc = subprocess.Popen([b, "pull", model], cwd=HOME, env=tool_env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    _OLLAMA["pull"] = (model, proc)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    return True
+
+
+def ollama_pulling():
+    """Le modèle en cours de téléchargement, ou ''."""
+    p = _OLLAMA.get("pull")
+    return p[0] if p and p[1].poll() is None else ""
+
+
+def kb_health(root, coord, fresh=False):
+    """L'état de la base du projet (« kb health »), relu au plus toutes les KB_HEALTH_TTL secondes sauf si fresh ;
+    {"error": …} si elle ne répond pas."""
+    with _KB_LOCK:
+        got = _KB.get(coord)
+    if got and not fresh and time.time() - got["t"] < KB_HEALTH_TTL:
+        return got["health"]
+    rc, out = run_script(["bash", os.path.join(root, "coord", "kb.sh"), "health"], root, timeout=60)
+    h = None
+    if rc == 0:
+        for line in reversed(out.strip().splitlines()):
+            if line.startswith("{"):
+                try:
+                    h = json.loads(line)
+                except ValueError:
+                    pass
+                break
+    if not isinstance(h, dict):
+        h = {"error": " ".join(scrub(out).split())[-300:] or _("no answer")}
+    with _KB_LOCK:
+        _KB[coord] = {"t": time.time(), "health": h}
+    return h
+
+
+def kb_cached(coord):
+    """Le dernier état connu de la base, sans rien lancer (pour les pages) ; None s'il n'y en a pas encore."""
+    with _KB_LOCK:
+        got = _KB.get(coord)
+    return dict(got["health"], checked=got["t"]) if got else None
+
+
+def kb_progress(coord):
+    """Où en est la mise à jour de la base, lu dans kb/state.json : {running, phase, done, todo, started, ended, error}."""
+    st = read_json(os.path.join(coord, "kb", "state.json"))
+    st = st if isinstance(st, dict) else {}
+    pid = st.get("pid")
+    alive = False
+    if isinstance(pid, int) and not st.get("ended"):
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except OSError:
+            alive = False
+    return dict(st, running=alive)
+
+
+def kb_update(root, coord):
+    """Lance la mise à jour de la base (index et vecteurs) en arrière-plan, en priorité basse. kb n'en laisse tourner
+    qu'une à la fois : une seconde demande s'arrête aussitôt."""
+    _KB_RUN[coord] = time.time()
+    launch(["nice", "-n", "10", "bash", os.path.join(root, "coord", "kb.sh"), "index"], root)
+
+
+def kb_rebuild(root, coord):
+    """Range la base à la corbeille du projet et la reconstruit. (réussi, raison)."""
+    if kb_progress(coord)["running"]:
+        return False, _("An update of the base is running: wait for it to finish, then rebuild.")
+    moved = False
+    for suffix in ("", "-wal", "-shm"):
+        path = os.path.join(coord, "kb", "index.sqlite" + suffix)
+        if os.path.exists(path):
+            to_trash(coord, path)
+            moved = True
+    with _KB_LOCK:
+        _KB.pop(coord, None)
+    kb_update(root, coord)
+    return True, (_("The old base is in the project trash. The new one is being built: keyword search comes back as soon as "
+                    "the files are read, search by meaning once the vectors are computed.") if moved else
+                  _("There was no base yet: it is being built."))
+
+
+def kb_tend(root, coord, now=None):
+    """Un passage du suivi de la base d'un projet. Renvoie ce qui a été fait : error, ollama, running, update ou idle."""
+    now = now or time.time()
+    h = kb_health(root, coord)
+    if h.get("error"):
+        return "error"
+    if (not h.get("semantic_off") and not h.get("ollama") and rag_settings()["auto_ollama"] and ollama_installed()
+            and now - _OLLAMA["started"] >= OLLAMA_RETRY):
+        ollama_start()
+        with _KB_LOCK:
+            _KB.pop(coord, None)  # à relire au prochain passage, Ollama ouvert
+        return "ollama"
+    if kb_progress(coord)["running"]:
+        return "running"
+    last = _KB_RUN.get(coord, 0)
+    behind = h.get("semantic") and (h.get("vectors") or 0) < (h.get("wanted") or 0)
+    if now - last >= KB_EVERY or (behind and now - last >= KB_RETRY):
+        kb_update(root, coord)
+        with _KB_LOCK:
+            if coord in _KB:
+                _KB[coord]["t"] = 0  # relue au prochain passage : la page montre l'état après la mise à jour
+        return "update"
+    return "idle"
+
+
+def kb_worker():
+    """Tient à jour la base de chaque projet (index et vecteurs) et rouvre Ollama s'il ne répond plus. Ne s'arrête jamais."""
+    time.sleep(90)
+    while True:
+        try:
+            roots, found = project_roots(), projects()
+        except Exception:
+            roots, found = {}, []
+        for slug, coord in found:
+            root = roots.get(slug)
+            try:  # un projet en erreur ne prive pas les suivants de leur passage
+                if root and os.path.isfile(os.path.join(root, "coord", "kb.sh")):
+                    kb_tend(root, coord)
+            except Exception:
+                pass
+        time.sleep(60)
+
+
+def rag_state(h, progress=None, installed=True, pulling="", auto=True):
+    """Ce que la page dit de la recherche : {kind, title, text, actions, pct}. kind : ok, watch, bad, run ou none ;
+    actions : ollama, modele, maj, reconstruire."""
+    progress = progress or {}
+    if not h:
+        return {"kind": "none", "title": _("Search state not read yet"), "actions": ["verifier"], "pct": None,
+                "text": _("The front reads it within a few minutes, or right now with Check.")}
+    if h.get("error"):
+        return {"kind": "bad", "title": _("The knowledge base does not answer"), "actions": ["reconstruire"], "pct": None,
+                "text": _("Error: %s. If it persists, rebuild the base.") % h["error"]}
+    if h.get("keywords") is False:
+        return {"kind": "bad", "title": _("Search does not work"), "actions": ["reconstruire"], "pct": None,
+                "text": _("Keyword search failed (%s): the base is probably damaged. Rebuild it.") % (h.get("keywords_error") or "?")}
+    want, have = h.get("wanted") or 0, h.get("vectors") or 0
+    pct = min(100, int(100 * have / want)) if want else 100
+    if not h.get("passages"):
+        return {"kind": "none", "title": _("The base is empty"), "actions": ["maj"], "pct": None,
+                "text": _("Nothing to search yet: the memory, files and artifacts enter it as soon as there are some.")}
+    running = progress.get("running")
+    if h.get("semantic_off"):
+        return {"kind": "watch", "title": _("Search by keywords only"), "actions": [], "pct": None,
+                "text": _("Search by meaning is turned off for this project (kb/embed-model file).")}
+    if not h.get("ollama"):
+        if not installed:
+            text = _("Ollama is not installed: install it from ollama.com, then the model with: ollama pull bge-m3.")
+        elif auto:
+            text = _("Ollama is not responding: the front opens it again by itself within ten minutes. You can open it now.")
+        else:
+            text = _("Ollama is not responding: open it to search by meaning as well.")
+        return {"kind": "watch", "title": _("Search by keywords only: Ollama is not responding"),
+                "actions": ["ollama"] if installed else [], "pct": pct, "text": text}
+    if not h.get("semantic"):
+        if pulling:
+            return {"kind": "run", "title": _("Installing the model %s") % pulling, "actions": [], "pct": pct,
+                    "text": _("Search by meaning starts once it is downloaded (about 1 GB).")}
+        missing = "ollama pull" in (h.get("semantic_why") or "")
+        return {"kind": "watch", "title": _("Search by keywords only"), "actions": ["modele"] if missing else ["maj"],
+                "pct": pct, "text": h.get("semantic_why") or ""}
+    if have < want:
+        if running:
+            done, todo = progress.get("done") or 0, progress.get("todo") or 0
+            text = (_("%s of %s new passages computed. Search by meaning already uses the ones that are done.")
+                    % (i18n.thousands(done), i18n.thousands(todo)) if todo else _("The files are being read."))
+            return {"kind": "run", "title": _("Computing the vectors: %s") % i18n.percent(pct), "actions": [], "pct": pct, "text": text}
+        return {"kind": "watch", "title": _("Search by meaning covers %s of the base") % i18n.percent(pct), "actions": ["maj"],
+                "pct": pct, "text": _("The rest is computed at the next update, within a few minutes, or right now.")}
+    return {"kind": "ok", "title": _("Search works fully"), "actions": [], "pct": 100,
+            "text": _("By keywords and by meaning, on %s passages.") % i18n.thousands(h.get("passages") or 0)}
+
+
+def rag_info(root, coord):
+    """Tout ce que l'onglet Contexte montre de la recherche."""
+    h = kb_cached(coord)
+    if h is None:  # la première fois (le suivi ne passe qu'une minute et demie après le démarrage du front)
+        kb_health(root, coord)
+        h = kb_cached(coord)
+    progress = kb_progress(coord)
+    state = rag_state(h, progress, ollama_installed(), ollama_pulling(), rag_settings()["auto_ollama"])
+    if progress.get("error") and not progress.get("running") and state["kind"] != "bad":
+        state["last_error"] = progress["error"]
+    return {"health": h, "progress": progress, "state": state, "auto": rag_settings()["auto_ollama"],
+            "installed": ollama_installed()}
+
+
+# ---------------------------------------------------------------------------
+# Tri des artefacts : ce qui encombre sans rien apprendre, à la corbeille du projet
+# ---------------------------------------------------------------------------
+TRI_TEMP = re.compile(r"^(?:tmp|temp|scratch|cache|[\w.-]+[-_]tmp|tmp[-_][\w.-]+)$", re.I)
+TRI_CACHE = {"__pycache__", "node_modules", "venv", "coverage"}
+TRI_RAW = ("*.log", "*.heapsnapshot", "*.heapprofile", "*.cpuprofile", "*.pyc", "*.map", "*.tsbuildinfo", "*.trace")
+TRI_DATA_EXT = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".xml", ".state")
+TRI_DATA_MAX = 64 * 1024     # des données plus grosses sont des mesures brutes (kb les laisse aussi hors de la base)
+TRI_FRESH = 600              # un fichier écrit il y a moins de 10 minutes sert peut-être encore : laissé de côté
+TRI_SECONDS = 25             # au-delà, l'examen s'arrête et la page le dit
+TRI_HASH_MAX = 64 * 1024 * 1024
+
+
+def busy_children(coord):
+    """Les enfants pas encore résolus : leurs dossiers d'artefacts et leur mémoire de tâche ne sont pas touchés."""
+    data = read_json(os.path.join(coord, "overview.json")) or {}
+    return sorted({c["name"] for c in data.get("children") or [] if isinstance(c, dict) and c.get("name")
+                   and c.get("group") != "Résolu"})  # i18n-ok : identifiant (groupe d'overview.json)
+
+
+def _folder_size(path, end):
+    """(fichiers, octets, date du fichier le plus récent) d'un dossier."""
+    count = size = 0
+    newest = 0.0
+    for dirpath, __, filenames in os.walk(path):
+        for fn in filenames:
+            try:
+                st = os.lstat(os.path.join(dirpath, fn))
+            except OSError:
+                continue
+            size += st.st_size
+            count += 1
+            newest = max(newest, st.st_mtime)
+        if time.time() > end:
+            break
+    return count, size, newest
+
+
+def _digest(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
+    """Ce que le tri propose de ranger dans les artefacts : {groups, count, size, complete, busy}.
+    groups : [{id, kind (temp, cache, raw, dup), label, count, size, paths, where}] ; temp : un dossier temporaire entier ;
+    cache : tous les caches (__pycache__, node_modules…) ; raw : les journaux et données brutes (where : les dossiers
+    d'artefacts qui en ont le plus, avec leur taille) ; dup : les copies exactes d'un fichier (la plus ancienne reste). Les dossiers des enfants en cours et les fichiers écrits ces dix dernières minutes ne sont pas proposés."""
+    base = os.path.join(coord, "outputs")
+    now, end = now or time.time(), time.time() + seconds
+    busy = set(busy)
+    temp, caches, raw, by_size, kept, complete = [], [], {}, {}, set(), True
+    for dirpath, dirnames, filenames in os.walk(base):
+        rel_dir = os.path.relpath(dirpath, base)
+        rel_dir = "" if rel_dir == "." else rel_dir
+        top = rel_dir.split(os.sep)[0] if rel_dir else ""
+        keep = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or os.path.islink(os.path.join(dirpath, d)):
+                continue
+            if not rel_dir and d in busy:
+                kept.add(d)
+            elif d in TRI_CACHE or TRI_TEMP.match(d):
+                count, size, newest = _folder_size(os.path.join(dirpath, d), end)
+                if count and now - newest >= TRI_FRESH:  # un fichier écrit il y a peu : le dossier sert encore
+                    rel = os.path.join(rel_dir, d)
+                    if d in TRI_CACHE:
+                        caches.append((rel, count, size))
+                    else:
+                        temp.append({"id": "t:" + rel, "kind": "temp", "label": rel, "count": count, "size": size, "paths": [rel]})
+            else:
+                keep.append(d)
+        dirnames[:] = keep
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            if fn.startswith(".") or os.path.islink(full):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            if now - st.st_mtime < TRI_FRESH:
+                continue
+            rel = os.path.join(rel_dir, fn)
+            ext = os.path.splitext(fn)[1].lower()
+            if any(fnmatch.fnmatch(fn, p) for p in TRI_RAW) or (ext in TRI_DATA_EXT and st.st_size > TRI_DATA_MAX):
+                raw.setdefault(top, []).append((rel, st.st_size))
+            elif st.st_size > 0:
+                by_size.setdefault(st.st_size, []).append((st.st_mtime, rel, full))
+        if time.time() > end:
+            complete = False
+            break
+    dup_paths, dup_size = [], 0
+    for size, files in sorted(by_size.items(), key=lambda kv: -kv[0]):
+        if len(files) < 2 or size > TRI_HASH_MAX:
+            continue
+        if time.time() > end:
+            complete = False
+            break
+        same = {}
+        for mtime, rel, full in sorted(files):
+            try:
+                same.setdefault(_digest(full), []).append(rel)
+            except OSError:
+                continue
+        for rels in same.values():
+            dup_paths += rels[1:]  # la plus ancienne reste
+            dup_size += size * (len(rels) - 1)
+    groups = sorted(temp, key=lambda g: -g["size"])
+    if caches:
+        groups.append({"id": "cache", "kind": "cache", "label": "", "count": sum(c for __, c, __ in caches),
+                       "size": sum(s for __, __, s in caches), "paths": [r for r, __, __ in caches], "where": []})
+    if raw:
+        where = sorted(((top, sum(s for __, s in files)) for top, files in raw.items()), key=lambda t: -t[1])
+        groups.append({"id": "raw", "kind": "raw", "label": "", "count": sum(len(f) for f in raw.values()),
+                       "size": sum(s for __, s in where), "paths": [r for files in raw.values() for r, __ in files], "where": where})
+    if dup_paths:
+        groups.append({"id": "dup", "kind": "dup", "label": "", "count": len(dup_paths), "size": dup_size, "paths": dup_paths})
+    return {"groups": groups, "count": sum(g["count"] for g in groups), "size": sum(g["size"] for g in groups),
+            "complete": complete, "busy": sorted(kept)}
+
+
+def tri_apply(coord, ids, busy=(), now=None):
+    """Range à la corbeille du projet ce que le tri propose, pour les groupes choisis (examinés à nouveau : un fichier
+    changé entre-temps n'est plus proposé). Rien n'est effacé. Renvoie (fichiers, octets, dossier de la corbeille)."""
+    scan = tri_scan(coord, busy, now)
+    base = os.path.realpath(os.path.join(coord, "outputs"))
+    trash = os.path.join(coord, "corbeille", time.strftime("%Y%m%d-%H%M%S-") + "tri")  # i18n-ok : identifiants (dossiers rangés sur le disque)
+    count = size = 0
+    for g in scan["groups"]:
+        if g["id"] not in ids:
+            continue
+        for rel in g["paths"]:
+            full = os.path.join(base, rel)
+            real = os.path.realpath(full)
+            if not real.startswith(base + os.sep) or not os.path.exists(full):
+                continue
+            target = os.path.join(trash, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.replace(full, target)
+        count += g["count"]
+        size += g["size"]
+    return count, size, trash if count else ""
+
+
+# ---------------------------------------------------------------------------
+# Consolidation de la mémoire : demandée au coordinateur
+# ---------------------------------------------------------------------------
+CONSOLIDATE_FILES = 40      # au-delà de ce nombre de fichiers, ou d'un index plein aux trois quarts, elle est conseillée
+CONSOLIDATE_ASKED = {}      # projet -> instant de la demande faite au coordinateur
+CONSOLIDATE_WAIT = 60 * 60  # le temps de le laisser faire avant de reproposer le bouton
+
+
+def consolidate_asked(slug):
+    """Depuis combien de secondes la consolidation a été demandée, ou None s'il n'y en a pas en cours."""
+    ago = time.time() - CONSOLIDATE_ASKED.get(slug, 0)
+    return ago if ago < CONSOLIDATE_WAIT else None
+
+
+def consolidate_info(coord):
+    """Ce que la consolidation aurait devant elle : {files, tasks_done, tasks_busy, index_size, index_pct, advised}."""
+    names = [n for n in memfile.names(coord) if n != memfile.INDEX]
+    busy = {os.path.basename(memfile.task_path(coord, c)) for c in busy_children(coord)}
+    tasks = [n for n in names if n.startswith("tache-")]  # i18n-ok : préfixe des mémoires de tâche (identifiant)
+    try:
+        index_size = os.path.getsize(os.path.join(coord, "project", memfile.INDEX))
+    except OSError:
+        index_size = 0
+    pct = int(100 * index_size / MEMORY_INDEX_LIMIT) if MEMORY_INDEX_LIMIT else 0
+    done = [n for n in tasks if n not in busy]
+    return {"files": len(names), "tasks_done": len(done), "tasks_busy": sorted(n for n in tasks if n in busy),
+            "index_size": index_size, "index_pct": pct, "advised": len(names) > CONSOLIDATE_FILES or pct >= 75}
+
+
+def consolidate_request(coord, info):
+    """La consigne envoyée au coordinateur pour consolider la mémoire du projet."""
+    busy = ", ".join(info["tasks_busy"]) if info["tasks_busy"] else _("none")
+    return (_("Consolidate the project memory (folder %s): %d files, of which %d memories of finished tasks (tache-….md), and "
+              "the MEMORY.md index is at %s of its limit.\n"
+              "- Group the memories of finished tasks by theme into a few files of type project, one per theme, written with "
+              "coord/memory.sh new. Keep what the next tasks still need: decisions and their reasons, conventions, pitfalls met "
+              "and how they were solved, references (PRs, files, commands). Drop the step-by-step story, already in git and in "
+              "the PRs.\n"
+              "- Leave alone the memories of the tasks still in progress (%s), the feedback files (my exact words stay as they "
+              "are) and the reference files.\n"
+              "- Each file you have merged goes to the project trash with coord/memory.sh archive <name>: it removes its index "
+              "line too. Never delete a file yourself.\n"
+              "- Then rewrite MEMORY.md so that it cites every remaining file under its heading and stays under %d characters.\n"
+              "Work in several turns if needed. Finish with coord/memory.sh check, then confirm in one line how many files you "
+              "merged into how many.")
+            % (os.path.join(coord, "project"), info["files"], info["tasks_done"], i18n.percent(info["index_pct"]), busy,
+               MEMORY_INDEX_LIMIT))
 
 
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg")
@@ -6664,7 +7124,7 @@ class Handler(BaseHTTPRequestHandler):
         settings_route = re.match(r"^/p/([A-Za-z0-9._-]+)/reglages$", path)
         again_route = re.match(r"^/p/([A-Za-z0-9._-]+)/coordinateur/relancer$", path)
         act_route = re.match(r"^/p/([A-Za-z0-9._-]+)/(pause|relancer|session|autorisation|consignes|connaissances|memoire|fichier"  # i18n-ok : route et valeurs d'URL
-                             r"|programme|vue|geste)$", path)
+                             r"|programme|vue|geste|recherche|tri|consolider)$", path)
         trust_route = re.match(r"^/confiance/(demarrer|accepter|annuler)$", path)
         if not (mode_route or say_route or start_route or watch_route or settings_route or again_route
                 or act_route or trust_route) and path not in ("/projets/nouveau", "/projets/dossier", "/projets/depots", "/projets/depot-neuf") and path not in ("/switch", "/accounts/add-current", "/accounts/login/start",
@@ -6988,6 +7448,59 @@ class Handler(BaseHTTPRequestHandler):
                     ok, why, text = cancel_message(slug, root, coord, who, one("id"), one("geste"))
                 return self.reply(200 if ok else 409, json.dumps({"ok": ok, "message": why, "text": text}, ensure_ascii=False),
                                   "application/json; charset=utf-8")
+            if what == "recherche":  # i18n-ok : route (valeur de what)
+                action = one("action")
+                if action == "ollama":
+                    note = (_("Ollama is opening. Search by meaning comes back within a minute, and the missing vectors are "
+                              "computed at the next update.") if ollama_start() else _("Ollama could not be opened: open it by hand."))
+                elif action == "modele":  # i18n-ok : valeur d'action envoyée par la page
+                    model = (kb_cached(coord) or {}).get("model") or "bge-m3"
+                    note = (_("Downloading the model %s (about 1 GB). Search by meaning starts once it is there.") % model
+                            if ollama_pull(model) else _("The download could not start: run ollama pull %s in a terminal.") % model)
+                elif action == "maj":  # i18n-ok : valeur d'action envoyée par la page
+                    kb_update(root, coord)
+                    note = _("Update started: the files are read again and the missing vectors computed, in the background.")
+                elif action == "reconstruire":  # i18n-ok : valeur d'action envoyée par la page
+                    ok, note = kb_rebuild(root, coord)
+                    if not ok:
+                        return self.refuse(note)
+                elif action == "verifier":  # i18n-ok : valeur d'action envoyée par la page
+                    kb_health(root, coord, fresh=True)
+                    note = _("Search state checked again.")
+                elif action == "auto":
+                    on = one("valeur") == "on"  # i18n-ok : valeur de formulaire
+                    save_rag_settings(auto_ollama=on)
+                    note = (_("The front opens Ollama again by itself when it stops responding.") if on
+                            else _("The front no longer opens Ollama by itself."))
+                else:
+                    return self.refuse(_("Invalid request."))
+                return self.reply(200, context_page(slug, coord, note))
+            if what == "tri":  # i18n-ok : route (valeur de what)
+                ids = set(form.get("g") or [])
+                if not ids:
+                    return self.refuse(_("Nothing selected: tick what goes to the trash."))
+                try:
+                    count, size, trash = tri_apply(coord, ids, busy_children(coord))
+                except OSError as exc:
+                    return self.refuse(_("The sorting failed: %s") % exc)
+                if not count:
+                    return self.reply(200, context_page(slug, coord, _("Nothing was moved: these files changed in the meantime.")))
+                kb_update(root, coord)
+                return self.reply(200, context_page(slug, coord, _("%s (%s) moved to the project trash, on the Mac: %s. Nothing is deleted.")
+                                                    % (i18n.form(count, "%d file", "%d files") % count, ui.size_text(size), short_path(trash))))
+            if what == "consolider":  # i18n-ok : route (valeur de what)
+                if consolidate_asked(slug) is not None:
+                    return self.redirect("/p/%s/contexte" % slug)
+                text = consolidate_request(coord, consolidate_info(coord))
+                act = activity_of(coordinator_session(root, force=True))
+                if act == "terminal":
+                    return self.refuse(STATUS_TEXT["terminal"])
+                ok, why = start_coordinator(root, text) if act == "none" else say(root, coord, "coordinateur", text)
+                if not ok:
+                    return self.refuse(why)
+                CONSOLIDATE_ASKED[slug] = time.time()
+                return self.reply(200, context_page(slug, coord, _("Consolidation asked of the coordinator: it works on it in its "
+                                                                   "thread, in several turns if needed.")))
             if what == "pause":
                 script = "resume.sh" if one("action") == "reprendre" else "pause.sh"
                 rc, out = run_script(["bash", os.path.join(root, "coord", script)], root, timeout=180)
@@ -7580,7 +8093,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.refuse(_("This folder does not exist, or is not inside your home folder."))
             return self.reply(200, trust_page(folder))
         km = re.match(r"^/p/([A-Za-z0-9._-]+)/(consignes|connaissances|contexte|memoire|fichier|fichier/modifier"  # i18n-ok : route et valeurs d'URL
-                      r"|fichier/brut|programme|vue|vue/page)$", path)
+                      r"|fichier/brut|programme|vue|vue/page|tri|consolider)$", path)
         if km:
             # Le contexte d'un projet (instructions, mémoire, documents) n'est montré qu'à toi.
             if not (self.may_act() and self.host_ok()):
@@ -7594,6 +8107,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, ui.instructions(slug, read_text(instructions_path(coord)), TOKEN, global_info()))
             if what == "contexte":
                 return self.reply(200, context_page(slug, coord))
+            if what == "tri":
+                return self.reply(200, ui.sort_page(slug, tri_scan(coord, busy_children(coord)), TOKEN, global_info()))
+            if what == "consolider":
+                info = dict(consolidate_info(coord), asked=consolidate_asked(slug))
+                return self.reply(200, ui.consolidate_page(slug, info, coordinator_ask(root), TOKEN, global_info()))
             if what == "programme":
                 return self.reply(200, schedule_page(slug, coord))
             if what == "vue":
@@ -7764,6 +8282,7 @@ def main():
     threading.Thread(target=notify_worker, daemon=True).start()
     threading.Thread(target=usage_worker, daemon=True).start()
     threading.Thread(target=autoswitch_worker, daemon=True).start()
+    threading.Thread(target=kb_worker, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.serve_forever()
