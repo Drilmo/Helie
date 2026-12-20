@@ -16,8 +16,9 @@
 # l'ancienne mémoire d'un enfant lancé avant (<COORD_DIR>/children/<nom>/MEMORY.md), et chaque chemin listé dans
 # <COORD_DIR>/kb/sources.txt (un par ligne, dossiers ou fichiers lus sur place).
 # Les artefacts (<COORD_DIR>/outputs) mêlent comptes rendus et sorties d'outils : ils passent par le même tri qu'une source
-# ajoutée, plus deux plafonds. Leurs données (.json, .csv…) au-delà de 64 Ko, des mesures brutes, restent hors de la base ;
-# leurs textes au-delà de 128 Ko, des sorties de commandes, sont cherchés par mots-clés seulement.
+# ajoutée, plus trois plafonds. Leurs données (.json, .csv…) au-delà de 64 Ko, des mesures brutes, restent hors de la base,
+# comme celles d'un dossier qui en compte au moins 200 (des états ou des mesures en masse) ; leurs textes au-delà de
+# 128 Ko, des sorties de commandes, sont cherchés par mots-clés seulement.
 # Une source ajoutée peut être un dépôt de code. Ses textes (.md, .txt, .html, .pdf…) sont cherchés par mots-clés et
 # par le sens ; son code et ses données, par mots-clés seulement : c'est ainsi qu'on cherche un nom de fonction, et
 # la base reste légère. Une ligne « mots: <chemin> » cherche toute la source par mots-clés seulement.
@@ -70,6 +71,7 @@ MAX_CODE_BYTES = 512 * 1024
 DATA_EXT = {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".xml", ".state"}
 PLAIN_EXT = {".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".org"}
 MAX_DATA_BYTES = 64 * 1024          # des données plus grosses sont des mesures brutes : hors de la base
+BULK_DATA_FILES = 200               # un dossier d'artefacts d'au moins autant de fichiers de données : hors de la base
 MAX_PLAIN_SEM_BYTES = 128 * 1024    # un texte plus gros est une sortie de commande : par mots-clés seulement
 # Après une mise à jour qui a retiré au moins ce nombre de passages (et un cinquième de la base), la base est compactée.
 COMPACT_MIN = 20000
@@ -185,6 +187,7 @@ def walk(base, memory_only=False):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS
                                  and not (label == "children" and d.startswith("_"))
                                  and not (label in (None, "outputs") and ignored(os.path.join(here, d), d, True, patterns)))
+            bulk = label == "outputs" and sum(1 for fn in filenames if os.path.splitext(fn)[1].lower() in DATA_EXT) >= BULK_DATA_FILES
             for fn in sorted(filenames):
                 if fn.startswith(".") or (label == "project" and fn in NOT_MEMORY):
                     continue
@@ -199,6 +202,8 @@ def walk(base, memory_only=False):
                 if any(fnmatch.fnmatch(fn, pat) for pat in NOISE) or ignored(rel, fn, False, patterns):
                     continue
                 ext = os.path.splitext(fn)[1].lower()
+                if bulk and ext in DATA_EXT:
+                    continue
                 prose = ext in PROSE_EXT
                 try:
                     size = os.path.getsize(ap)

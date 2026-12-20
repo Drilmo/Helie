@@ -211,6 +211,21 @@ class TestSort(Tmp):
         self.assertEqual(scan["busy"], ["encours"])
         self.assertTrue(scan["complete"])
 
+    def test_bulk_data_folders(self):
+        for i in range(F.TRI_BULK):
+            self.put("outputs/t1/etats/%04d.json" % i, '{"pas": %d}' % i)
+        self.put("outputs/t1/etats/lisez-moi.md", "à quoi servent ces états")
+        for i in range(F.TRI_BULK - 1):
+            self.put("outputs/t2/mesures/%04d.json" % i, '{"pas": %d}' % (i + 1000))
+        ids = {g["id"]: g for g in F.tri_scan(self.coord)["groups"]}
+        self.assertEqual(ids["bulk"]["count"], F.TRI_BULK)
+        self.assertEqual((ids["bulk"]["dirs"], ids["bulk"]["where"][0][0]), (1, "t1"))
+        self.assertFalse([p for p in ids["bulk"]["paths"] if not p.startswith(os.path.join("t1", "etats"))])
+        count, __, trash = F.tri_apply(self.coord, {"bulk"})
+        self.assertEqual(count, F.TRI_BULK)
+        self.assertTrue(os.path.isfile(os.path.join(self.coord, "outputs", "t1", "etats", "lisez-moi.md")))  # il reste
+        self.assertEqual(len(os.listdir(os.path.join(self.coord, "outputs", "t2", "mesures"))), F.TRI_BULK - 1)
+
     def test_apply_moves_only_the_choice(self):
         self.put("outputs/t1/run.log", "log")
         self.put("outputs/tmp/x.txt", "x")
@@ -226,6 +241,34 @@ class TestSort(Tmp):
         self.assertEqual(F.busy_children(self.coord), ["a", "c"])
 
 
+class TestOutputs(Tmp):
+    def test_counts_everything_and_keeps_the_most_recent(self):
+        for i in range(150):
+            self.put("outputs/t%d/f%03d.md" % (i % 7, i), "x" * i, age=10000 - i * 10)
+        a = F.outputs_info(os.path.join(self.coord, "outputs"), keep=20)
+        self.assertEqual((a["files"], a["dirs"], a["complete"]), (150, 7, True))
+        self.assertEqual(a["size"], sum(range(150)))
+        self.assertEqual([f["name"] for f in a["recent"]][:3], ["f149.md", "f148.md", "f147.md"])
+        self.assertEqual(len(a["recent"]), 20)
+        self.assertEqual(a["recent"][0]["by"], "t2")
+
+    def test_context_shows_the_real_count(self):
+        now = time.time()
+        recent = [{"rel": "t1/r%d.md" % i, "name": "r%d.md" % i, "by": "t1", "size": 10, "mtime": now - i} for i in range(60)]
+        info = {"memory": [], "tree": [], "outputs": recent, "outputs_total": 14999, "outputs_size": 749 << 20, "linked": [],
+                "index_limit": 16384, "total": 16000, "complete": True, "instructions": 0}
+        t = plain(ui.context("p", info, "jeton", None, now=now))
+        self.assertIn("Artéfacts · 14 999", t)
+        self.assertIn("Voir les 14 999 artéfacts", t)
+        self.assertIn("Les 60 plus récents", t)
+        self.assertIn("16 000 fichiers et dossiers", t)
+        self.assertIn("hors journaux et données brutes", t)
+        info.update(outputs=recent[:3], outputs_total=3)
+        t = plain(ui.context("p", info, "jeton", None, now=now))
+        self.assertNotIn("Voir les", t)
+        self.assertNotIn("Les 60 plus récents", t)
+
+
 class TestConsolidate(Tmp):
     def test_info_and_request(self):
         self.children(("encours", "En cours"), ("fini", "Résolu"))
@@ -239,8 +282,22 @@ class TestConsolidate(Tmp):
         self.assertIn("coord/memory.sh archive", text)
         self.assertIn("N'efface jamais", text)
         self.assertIn(str(F.MEMORY_INDEX_LIMIT), text)
-        with mock.patch.object(F, "CONSOLIDATE_FILES", 3):
+        with mock.patch.object(F, "CONSOLIDATE_TASKS", 2):                 # deux tâches finies : de quoi consolider
             self.assertTrue(F.consolidate_info(self.coord)["advised"])
+        with mock.patch.object(F, "CONSOLIDATE_TASKS", 3):
+            self.assertFalse(F.consolidate_info(self.coord)["advised"])
+
+    def test_not_advised_once_consolidated(self):
+        for i in range(60):                                                  # les fichiers par thème qu'elle a laissés
+            memfile.new(self.coord, "theme-%d" % i, "project", "thème %d" % i)
+        memfile.new(self.coord, "tache-fini", "project", "fini")
+        index = os.path.join(self.coord, "project", "MEMORY.md")
+        with open(index, "a", encoding="utf-8") as f:                        # rempli à 90 %, sous sa limite
+            f.write("x" * max(0, int(F.MEMORY_INDEX_LIMIT * 0.9) - os.path.getsize(index)))
+        self.assertFalse(F.consolidate_info(self.coord)["advised"])
+        with open(index, "a", encoding="utf-8") as f:                        # au-delà de sa limite
+            f.write("x" * (F.MEMORY_INDEX_LIMIT // 5))
+        self.assertTrue(F.consolidate_info(self.coord)["advised"])
 
     def test_archive(self):
         memfile.new(self.coord, "tache-a", "project", "a")
@@ -296,12 +353,15 @@ class TestPages(unittest.TestCase):
         scan = {"groups": [{"id": "t:archives-tmp", "kind": "temp", "label": "archives-tmp", "count": 3, "size": 3 << 20, "paths": ["archives-tmp"]},
                            {"id": "cache", "kind": "cache", "label": "", "count": 4, "size": 4096, "paths": ["a/__pycache__", "b/__pycache__"], "where": []},
                            {"id": "raw", "kind": "raw", "label": "", "count": 9, "size": 9 << 20, "paths": ["t1/run.log"], "where": [("t1", 9 << 20)]},
+                           {"id": "bulk", "kind": "bulk", "label": "", "count": 8000, "size": 3 << 20, "paths": ["t9/e/1.json"],
+                            "where": [("t9", 3 << 20)], "dirs": 8},
                            {"id": "dup", "kind": "dup", "label": "", "count": 2, "size": 2048, "paths": ["a/x.md", "b/y.md"]}],
                 "count": 5, "size": (3 << 20) + 2048, "complete": False, "busy": ["encours"]}
         h = ui.sort_page("p", scan, "jeton", None)
         t = plain(h)
-        self.assertEqual(h.count('name="g"'), 4)
-        self.assertEqual(h.count('<ul class="panneau connecteurs">'), 3)                  # les caches avec les dossiers temporaires
+        self.assertEqual(h.count('name="g"'), 5)
+        self.assertEqual(h.count('<ul class="panneau connecteurs">'), 3)        # caches et dossiers temporaires, brut et masse
+        self.assertIn("8 dossiers d'au moins 200 fichiers de données chacun", plain(h))
         self.assertIn("Surtout dans : t1 9,0 Mo", plain(h))
         for words in ("Trier les artéfacts", "archives-tmp/", "Copies exactes", "Mettre la sélection à la corbeille",
                       "25 secondes", "encours", "rien n'est effacé"):

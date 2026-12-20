@@ -26,6 +26,7 @@ import fnmatch
 import glob
 import gzip
 import hashlib
+import heapq
 import html
 import json
 import os
@@ -2730,7 +2731,49 @@ def tree(path, zone, rel="", budget=None):
     return out
 
 
-def count_entries(paths, seconds=0.6):
+OUTPUTS_RECENT = 60     # les artefacts les plus récents montrés dans l'onglet Contexte ; les autres, par « Voir les … »
+OUTPUTS_SECONDS = 5.0   # au-delà, le compte s'arrête et la page dit « plus de »
+
+
+def outputs_info(base, keep=OUTPUTS_RECENT, seconds=OUTPUTS_SECONDS):
+    """Les artefacts : {recent (les plus récents, du plus récent au plus ancien), files, dirs, size, complete}.
+    Tous les fichiers sont comptés, quel que soit leur nombre ; seule la liste montrée est bornée."""
+    recent, files, dirs, size, end = [], 0, 0, 0, time.time() + seconds
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dirs += len(dirnames)
+        for fn in filenames:
+            if fn.startswith("."):
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            files += 1
+            size += st.st_size
+            item = (st.st_mtime, full)
+            if len(recent) < keep:
+                heapq.heappush(recent, item)
+            elif item > recent[0]:
+                heapq.heapreplace(recent, item)
+        if time.time() > end:
+            break
+    else:
+        end = None
+    out = []
+    for mtime, full in sorted(recent, reverse=True):
+        rel = os.path.relpath(full, base)
+        try:
+            fsize = os.stat(full).st_size
+        except OSError:
+            continue
+        out.append({"rel": rel, "name": os.path.basename(full), "by": rel.split(os.sep)[0] if os.sep in rel else "",
+                    "size": fsize, "mtime": mtime})
+    return {"recent": out, "files": files, "dirs": dirs, "size": size, "complete": end is None}
+
+
+def count_entries(paths, seconds=2.0):
     """Nombre de fichiers et de dossiers sous ces chemins ; (nombre, complet ?)."""
     total, end = 0, time.time() + seconds
     for base in paths:
@@ -2792,31 +2835,17 @@ def context_info(coord):
     memory.sort(key=lambda f: (f["name"] != "MEMORY.md", f["name"].lower()))
     memory_forms(coord, memory)
     nodes = tree(os.path.join(coord, "knowledge"), "fichiers")
-    outputs, base = [], os.path.join(coord, "outputs")
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fn in filenames:
-            if fn.startswith("."):
-                continue
-            full = os.path.join(dirpath, fn)
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            rel = os.path.relpath(full, base)
-            outputs.append({"rel": rel, "name": fn, "by": rel.split(os.sep)[0] if os.sep in rel else "",
-                            "size": st.st_size, "mtime": st.st_mtime})
-        if len(outputs) > 2000:
-            break
-    outputs.sort(key=lambda f: -f["mtime"])
+    base = os.path.join(coord, "outputs")
+    arts = outputs_info(base)
     linked = []
     for i, path in enumerate(linked_sources(coord)):
         linked.append({"zone": "lie-%d" % i, "name": os.path.basename(path.rstrip(os.sep)) or path, "short": short_path(path),
                        "exists": os.path.exists(path), "dir": os.path.isdir(path)})
-    total, complete = count_entries([os.path.join(coord, "knowledge"), base])
+    total, complete = count_entries([os.path.join(coord, "knowledge")])
     lines = [ln for ln in read_text(instructions_path(coord)).splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    return {"memory": memory, "tree": nodes, "outputs": outputs, "linked": linked, "index_limit": MEMORY_INDEX_LIMIT,
-            "total": total, "complete": complete, "instructions": len(lines)}
+    return {"memory": memory, "tree": nodes, "outputs": arts["recent"], "outputs_total": arts["files"],
+            "outputs_size": arts["size"], "linked": linked, "index_limit": MEMORY_INDEX_LIMIT,
+            "total": total + arts["files"] + arts["dirs"], "complete": complete and arts["complete"], "instructions": len(lines)}
 
 
 def looks_like_text(path):
@@ -3192,6 +3221,7 @@ TRI_DATA_MAX = 64 * 1024     # des données plus grosses sont des mesures brutes
 TRI_FRESH = 600              # un fichier écrit il y a moins de 10 minutes sert peut-être encore : laissé de côté
 TRI_SECONDS = 25             # au-delà, l'examen s'arrête et la page le dit
 TRI_HASH_MAX = 64 * 1024 * 1024
+TRI_BULK = 200               # un dossier d'au moins autant de fichiers de données : des états ou des mesures en masse
 
 
 def busy_children(coord):
@@ -3229,13 +3259,15 @@ def _digest(path):
 
 def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
     """Ce que le tri propose de ranger dans les artefacts : {groups, count, size, complete, busy}.
-    groups : [{id, kind (temp, cache, raw, dup), label, count, size, paths, where}] ; temp : un dossier temporaire entier ;
-    cache : tous les caches (__pycache__, node_modules…) ; raw : les journaux et données brutes (where : les dossiers
-    d'artefacts qui en ont le plus, avec leur taille) ; dup : les copies exactes d'un fichier (la plus ancienne reste). Les dossiers des enfants en cours et les fichiers écrits ces dix dernières minutes ne sont pas proposés."""
+    groups : [{id, kind (temp, cache, raw, bulk, dup), label, count, size, paths, where}] ; temp : un dossier temporaire
+    entier ; cache : tous les caches (__pycache__, node_modules…) ; raw : les journaux et données brutes (where : les dossiers
+    d'artefacts qui en ont le plus, avec leur taille) ; bulk : les fichiers de données des dossiers qui en ont au moins
+    TRI_BULK (where : par dossier d'artefacts ; les autres fichiers de ces dossiers restent) ; dup : les copies exactes d'un
+    fichier (la plus ancienne reste). Les dossiers des enfants en cours et les fichiers écrits ces dix dernières minutes ne sont pas proposés."""
     base = os.path.join(coord, "outputs")
     now, end = now or time.time(), time.time() + seconds
     busy = set(busy)
-    temp, caches, raw, by_size, kept, complete = [], [], {}, {}, set(), True
+    temp, caches, raw, bulk, by_size, kept, complete = [], [], {}, {}, {}, set(), True
     for dirpath, dirnames, filenames in os.walk(base):
         rel_dir = os.path.relpath(dirpath, base)
         rel_dir = "" if rel_dir == "." else rel_dir
@@ -3257,6 +3289,7 @@ def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
             else:
                 keep.append(d)
         dirnames[:] = keep
+        in_bulk = sum(1 for fn in filenames if os.path.splitext(fn)[1].lower() in TRI_DATA_EXT) >= TRI_BULK
         for fn in filenames:
             full = os.path.join(dirpath, fn)
             if fn.startswith(".") or os.path.islink(full):
@@ -3271,6 +3304,8 @@ def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
             ext = os.path.splitext(fn)[1].lower()
             if any(fnmatch.fnmatch(fn, p) for p in TRI_RAW) or (ext in TRI_DATA_EXT and st.st_size > TRI_DATA_MAX):
                 raw.setdefault(top, []).append((rel, st.st_size))
+            elif in_bulk and ext in TRI_DATA_EXT:
+                bulk.setdefault(top, []).append((rel, st.st_size))
             elif st.st_size > 0:
                 by_size.setdefault(st.st_size, []).append((st.st_mtime, rel, full))
         if time.time() > end:
@@ -3300,6 +3335,11 @@ def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
         where = sorted(((top, sum(s for __, s in files)) for top, files in raw.items()), key=lambda t: -t[1])
         groups.append({"id": "raw", "kind": "raw", "label": "", "count": sum(len(f) for f in raw.values()),
                        "size": sum(s for __, s in where), "paths": [r for files in raw.values() for r, __ in files], "where": where})
+    if bulk:
+        where = sorted(((top, sum(s for __, s in files)) for top, files in bulk.items()), key=lambda t: -t[1])
+        groups.append({"id": "bulk", "kind": "bulk", "label": "", "count": sum(len(f) for f in bulk.values()),
+                       "size": sum(s for __, s in where), "paths": [r for files in bulk.values() for r, __ in files],
+                       "where": where, "dirs": len({os.path.dirname(r) for files in bulk.values() for r, __ in files})})
     if dup_paths:
         groups.append({"id": "dup", "kind": "dup", "label": "", "count": len(dup_paths), "size": dup_size, "paths": dup_paths})
     return {"groups": groups, "count": sum(g["count"] for g in groups), "size": sum(g["size"] for g in groups),
@@ -3332,7 +3372,8 @@ def tri_apply(coord, ids, busy=(), now=None):
 # ---------------------------------------------------------------------------
 # Consolidation de la mémoire : demandée au coordinateur
 # ---------------------------------------------------------------------------
-CONSOLIDATE_FILES = 40      # au-delà de ce nombre de fichiers, ou d'un index plein aux trois quarts, elle est conseillée
+CONSOLIDATE_TASKS = 20      # conseillée à partir de ce nombre de mémoires de tâches finies, ou d'un index au-delà de sa limite
+                            # (ce que la consolidation règle ; les fichiers par thème qu'elle laisse ne comptent pas)
 CONSOLIDATE_ASKED = {}      # projet -> instant de la demande faite au coordinateur
 CONSOLIDATE_WAIT = 60 * 60  # le temps de le laisser faire avant de reproposer le bouton
 
@@ -3355,7 +3396,7 @@ def consolidate_info(coord):
     pct = int(100 * index_size / MEMORY_INDEX_LIMIT) if MEMORY_INDEX_LIMIT else 0
     done = [n for n in tasks if n not in busy]
     return {"files": len(names), "tasks_done": len(done), "tasks_busy": sorted(n for n in tasks if n in busy),
-            "index_size": index_size, "index_pct": pct, "advised": len(names) > CONSOLIDATE_FILES or pct >= 75}
+            "index_size": index_size, "index_pct": pct, "advised": len(done) >= CONSOLIDATE_TASKS or pct >= 100}
 
 
 def consolidate_request(coord, info):
