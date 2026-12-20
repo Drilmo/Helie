@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- While the vectors are being computed, the Search block gives the number of passages left from the start, instead of
+  saying that the files are being read until the first batch is done.
+
 ## [0.2.2] - 2026-12-20
 
 ### Added

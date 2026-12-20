@@ -141,6 +141,19 @@ class TestUpdate(Base):
         st = K.read_state(self.base)
         self.assertEqual((st["phase"], st["error"], st["done"]), ("", "", h["wanted"]))
 
+    def test_total_known_before_the_first_batch(self):
+        self.put("outputs/a.md", "texte " * 3000)
+        seen = []
+
+        def spy(*a, **kw):
+            seen.append(dict(K.read_state(self.base)))
+            return fake_ollama(*a, **kw)
+        with mock.patch.object(K, "ollama", side_effect=spy):
+            self.quiet(K.cmd_index, self.con(), self.base)
+        first = [st for st in seen if st.get("phase") == "vectors"][0]
+        self.assertGreater(first["todo"], 0)
+        self.assertEqual(first["done"], 0)
+
     def test_error_is_noted(self):
         self.put("outputs/a.md", "texte " * 300)
         with mock.patch.object(K, "index", side_effect=RuntimeError("disque plein")):

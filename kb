@@ -539,6 +539,8 @@ def embed_pending(con, model, limit=None, progress=False, memory_only=False, bas
             todo = todo[:limit]
             break
     done = 0
+    if progress and base:  # le total tout de suite : le front l'affiche avant le premier lot
+        save_state(base, done=0, todo=len(todo), at=time.time())
     for i in range(0, len(todo), 16):
         batch = []
         for rid, path in todo[i:i + 16]:

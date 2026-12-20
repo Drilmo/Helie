@@ -3152,8 +3152,14 @@ def rag_state(h, progress=None, installed=True, pulling="", auto=True):
     if have < want:
         if running:
             done, todo = progress.get("done") or 0, progress.get("todo") or 0
-            text = (_("%s of %s new passages computed. Search by meaning already uses the ones that are done.")
-                    % (i18n.thousands(done), i18n.thousands(todo)) if todo else _("The files are being read."))
+            if todo:
+                text = (_("%s of %s new passages computed. Search by meaning already uses the ones that are done.")
+                        % (i18n.thousands(done), i18n.thousands(todo)))
+            elif progress.get("phase") == "vectors":
+                text = (_("%s passages left to compute. Search by meaning already uses the ones that are done.")
+                        % i18n.thousands(want - have))
+            else:
+                text = _("The files are being read.")
             return {"kind": "run", "title": _("Computing the vectors: %s") % i18n.percent(pct), "actions": [], "pct": pct, "text": text}
         return {"kind": "watch", "title": _("Search by meaning covers %s of the base") % i18n.percent(pct), "actions": ["maj"],
                 "pct": pct, "text": _("The rest is computed at the next update, within a few minutes, or right now.")}
