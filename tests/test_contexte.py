@@ -140,6 +140,25 @@ class TestTend(unittest.TestCase):
         with self.health(vectors=10):                                                    # en retard : relancée plus tôt
             self.assertEqual(F.kb_tend("/r", "/c", now=10000.0 + F.KB_RETRY), "update")
 
+    def test_checked_time_kept_after_an_update(self):
+        F._KB.clear()
+        calls = []
+        with mock.patch.object(F, "run_script", side_effect=lambda *a, **kw: calls.append(1) or (0, json.dumps(HEALTHY))):
+            mock.patch.stopall()                                     # le vrai kb_health, avec run_script simulé
+            self.update = mock.patch.object(F, "kb_update").start()
+            mock.patch.object(F, "ollama_installed", return_value=True).start()
+            mock.patch.object(F, "kb_progress", return_value={"running": False}).start()
+            mock.patch.object(F, "rag_settings", return_value={"auto_ollama": True}).start()
+            before = time.time()
+            self.assertEqual(F.kb_tend("/r", "/c", now=1e9), "update")
+            got = F.kb_cached("/c")
+            self.assertGreaterEqual(got["checked"], before)          # jamais 0 : la page dirait « 1er janv. »
+            F.kb_health("/r", "/c")                                  # relue après la mise à jour, malgré le délai
+            self.assertEqual(len(calls), 2)
+            F.kb_health("/r", "/c")
+            self.assertEqual(len(calls), 2)
+        F._KB.clear()
+
     def test_running_or_broken(self):
         with self.health(), mock.patch.object(F, "kb_progress", return_value={"running": True}):
             self.assertEqual(F.kb_tend("/r", "/c", now=1e6), "running")
