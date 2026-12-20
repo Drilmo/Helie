@@ -1065,7 +1065,7 @@ class TestOverviewAndRule(unittest.TestCase):
 
     def test_coordinator_rule(self):
         text = _template("agents/coordinator.md")
-        self.assertIn("read `launch` in `<COORD_DIR>/overview.json`", text)
+        self.assertIn("read `launch` in `<COORD_DIR>/overview.brief.json`", text)
         self.assertIn("`can_launch`", text)
         self.assertIn("Never launch more than `can_launch`", text)
         self.assertIn("apply the old rule: above 80% of the weekly limit, do not launch a new child", text)

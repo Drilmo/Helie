@@ -7,6 +7,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The Context tab has a Search block: whether keyword search and search by meaning work, the share of passages that
+  have their vector, the size of the base, the last update and the last check. A banner at the top of the tab says
+  when search does not fully work. Buttons open Ollama, install the model, update the base, rebuild it (the old one
+  goes to the project trash) or check it again, and a "If search has a problem" panel gives the same steps for a
+  terminal.
+- The front keeps every project's knowledge base up to date in the background: an update every ten minutes (sooner
+  while vectors are missing), and Ollama reopened when it stops answering. A switch in the Search block turns the
+  reopening off.
+- `coord/kb.sh health` prints the state of the base as JSON: a real keyword search, a real vector, the counts and the
+  running update. `kb index` takes a lock (one update at a time) and writes its progress to `kb/state.json`.
+- "Sort the artifacts" (Context tab): temporary folders, caches, logs and raw data over 64 KB, and exact copies, to
+  tick and move to the project trash, without tokens. The folders of children still in progress and the files written
+  in the last ten minutes are left alone.
+- "Consolidate the memory" (Context tab): asks the coordinator to group the memories of finished tasks by theme,
+  move the merged files to the project trash and bring MEMORY.md back under its limit. The tab advises it past 40
+  memory files or when the index is nearly full. `coord/memory.sh archive` moves a memory file to the trash and takes
+  it out of MEMORY.md.
+
+### Changed
+
+- The knowledge base indexes the artifacts more strictly: their folders follow `ignore.txt`, data files over 64 KB
+  and profiles (heap snapshots, CPU profiles) are left out, and large text files are searched by keywords only. The
+  base shrinks after a large cleanup.
+- The coordinator reads `overview.brief.json`: the children still open and the ten most recent resolved ones. The full
+  history stays in `overview.json`.
+
 ## [0.2.1] - 2026-12-18
 
 ### Changed

@@ -2,7 +2,8 @@
 # Vue d'ensemble du projet, sans consommer de tokens.
 # Lit l'état des sessions (claude agents --json), des PR (gh) et des transcripts locaux, puis écrit :
 #   <COORD_DIR>/overview.html   la page à ouvrir dans un navigateur (se rafraîchit seule)
-#   <COORD_DIR>/overview.json   le même état, pour le coordinateur
+#   <COORD_DIR>/overview.json   le même état, complet (le front et les statistiques le lisent)
+#   <COORD_DIR>/overview.brief.json   le même, sans l'historique des enfants résolus : ce que lit le coordinateur
 #   <COORD_DIR>/events.log      les changements d'état, un par ligne
 # Envoie une notification macOS quand un enfant a besoin de toi.
 import datetime
@@ -1017,6 +1018,25 @@ def render(project, children, limits, source, accounts, usage_age, paused, cli_o
     return "\n".join(out)
 
 
+BRIEF_RESOLVED = 10  # enfants résolus gardés dans overview.brief.json : les plus récents
+
+
+def brief(state):
+    """L'état pour le coordinateur : les enfants pas encore résolus, et seulement les BRIEF_RESOLVED derniers résolus.
+    L'historique complet reste dans overview.json ; resolved_hidden dit combien sont laissés de côté."""
+    kids = state.get("children") or []
+    done = [c for c in kids if c.get("group") == "Résolu"]  # i18n-ok : identifiant (groupe)
+
+    def when(c):
+        at, started = c.get("activeAt"), c.get("startedAt")
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            return float(at)
+        return started / 1000.0 if isinstance(started, (int, float)) and not isinstance(started, bool) else 0.0
+    recent = {id(c) for c in sorted(done, key=when, reverse=True)[:BRIEF_RESOLVED]}
+    shown = [c for c in kids if c.get("group") != "Résolu" or id(c) in recent]  # i18n-ok : identifiant (groupe)
+    return dict(state, children=shown, resolved_hidden=len(done) - len(recent))
+
+
 def launch_info(cfg, now):
     """Le seuil de lancement calculé par le front (launch.json), s'il est lisible et récent (moins de 15 min), sinon None."""
     try:
@@ -1409,7 +1429,7 @@ def main():
     write(os.path.join(coord, "overview.html"),
           render(cfg.get("PROJECT_NAME") or os.path.basename(root), children, limits, source, acc_rows,
                  usage_age, paused, cli_ok, now))
-    write(os.path.join(coord, "overview.json"), json.dumps({
+    state = {
         "updated": datetime.datetime.fromtimestamp(now).isoformat(timespec="seconds"),
         "paused": paused,
         "sessions_available": cli_ok,
@@ -1418,7 +1438,9 @@ def main():
         "accounts": acc_rows,
         "launch": launch_info(cfg, now),
         "children": children,
-    }, ensure_ascii=False, indent=1))
+    }
+    write(os.path.join(coord, "overview.json"), json.dumps(state, ensure_ascii=False, indent=1))
+    write(os.path.join(coord, "overview.brief.json"), json.dumps(brief(state), ensure_ascii=False, indent=1))
     # Avec le front installé, la page autonome prend la même mise en page que lui.
     try:
         front_dir = os.path.dirname(cfg.get("FRONT_SH") or "")
