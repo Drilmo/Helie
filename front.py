@@ -3002,7 +3002,7 @@ def kb_health(root, coord, fresh=False):
     {"error": …} si elle ne répond pas."""
     with _KB_LOCK:
         got = _KB.get(coord)
-    if got and not fresh and time.time() - got["t"] < KB_HEALTH_TTL:
+    if got and not fresh and not got.get("stale") and time.time() - got["t"] < KB_HEALTH_TTL:
         return got["health"]
     rc, out = run_script(["bash", os.path.join(root, "coord", "kb.sh"), "health"], root, timeout=60)
     h = None
@@ -3088,7 +3088,7 @@ def kb_tend(root, coord, now=None):
         kb_update(root, coord)
         with _KB_LOCK:
             if coord in _KB:
-                _KB[coord]["t"] = 0  # relue au prochain passage : la page montre l'état après la mise à jour
+                _KB[coord]["stale"] = True  # relue au prochain passage ; t reste l'heure de la dernière lecture
         return "update"
     return "idle"
 
