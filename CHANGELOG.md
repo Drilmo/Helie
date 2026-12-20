@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-20
+
 ### Added
 
 - The Context tab has a Search block: whether keyword search and search by meaning work, the share of passages that
@@ -97,6 +99,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.2.2]: https://github.com/Drilmo/Helie/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Drilmo/Helie/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Drilmo/Helie/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Drilmo/Helie/releases/tag/v0.1.0
