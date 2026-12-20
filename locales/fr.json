@@ -180,6 +180,7 @@
 "%s of the weekly limit used": "%s de la limite de la semaine utilisés",
 "%s output tokens in total": "%s tokens de sortie au total",
 "%s output tokens, %s read from cache": "%s tokens de sortie, %s lus en cache",
+"%s passages left to compute. Search by meaning already uses the ones that are done.": "%s passages restent à calculer. La recherche par le sens se sert déjà de ceux qui sont faits.",
 "%s per active day (%s)": "%s par jour actif (%s)",
 "%s removed. It stays in the project trash, on the Mac.": "%s retiré. Il reste dans la corbeille du projet, sur le Mac.",
 "%s stopped before finishing": "%s s'est arrêté avant d'avoir fini",

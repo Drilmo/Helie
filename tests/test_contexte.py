@@ -87,6 +87,9 @@ class TestRagState(unittest.TestCase):
         st = F.rag_state(h, {"running": True, "done": 40, "todo": 120})
         self.assertEqual((st["kind"], st["actions"]), ("run", []))
         self.assertIn("40 des 120", st["text"])
+        st = F.rag_state(h, {"running": True, "phase": "vectors", "done": 0, "todo": 0})     # avant le premier lot
+        self.assertIn("120 passages restent à calculer", st["text"])
+        self.assertIn("lecture", F.rag_state(h, {"running": True, "phase": "index"})["text"])
 
     def test_broken_or_empty(self):
         self.assertEqual(F.rag_state({"error": "x"})["actions"], ["reconstruire"])
