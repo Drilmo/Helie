@@ -70,7 +70,7 @@
 #                      The project memory (<COORD_DIR>/project/) is shared by the coordinator and the children,
 #                      in the form of Claude's projects; coord/memory.sh creates and checks it.
 #   HELIE_LANG=fr|en  Helie's language: pages, messages and session instructions (default: the one already
-#                      chosen, otherwise the Mac's). It can later be changed from the front.
+#                      chosen, otherwise the system's). It can later be changed from the front.
 #   PROJECT_NAME=...   project name in the tracking pages (default: the folder name;
 #                      letters, digits, dot, dash and underscore)
 #   COORD_DIR=...      coordination folder (default: ~/.claude-coord/<project name>)
@@ -150,6 +150,40 @@ for helie_file in "${HELIE_FILES[@]}"; do
   fi
 done
 
+# Les outils sans lesquels l'installation s'arrêterait en route ou se tromperait de message : vérifiés avant de
+# rien écrire.
+how_to_install() { # how_to_install <outil> : la commande qui l'installe ici, selon le gestionnaire présent
+  local tool="$1" pm managers="apt-get dnf pacman apk brew"
+  if [ "$(uname -s)" = "Darwin" ]; then managers="brew"; fi
+  if [ "$tool" = "awk" ]; then tool=gawk; fi
+  for pm in $managers; do
+    command -v "$pm" >/dev/null 2>&1 || continue
+    case "$pm" in
+      apt-get) echo "sudo apt install $tool" ;;
+      dnf) echo "sudo dnf install $tool" ;;
+      pacman) if [ "$tool" = "python3" ]; then tool=python; fi; echo "sudo pacman -S $tool" ;;
+      apk) echo "sudo apk add $tool" ;;
+      brew) if [ "$tool" = "python3" ]; then tool=python; fi; echo "brew install $tool" ;;
+    esac
+    return 0
+  done
+}
+for helie_tool in git python3 awk; do
+  if ! command -v "$helie_tool" >/dev/null 2>&1; then
+    helie_cmd="$(how_to_install "$helie_tool")"
+    if [ -n "$helie_cmd" ]; then
+      t "The command '%s' is required and cannot be found: install it (%s), then run this again." "$helie_tool" "$helie_cmd" >&2
+    else
+      t "The command '%s' is required and cannot be found: install it, then run this again." "$helie_tool" >&2
+    fi
+    exit 1
+  fi
+done
+if ! python3 -I -c pass; then  # pyenv dont la version demandée manque, par exemple : il a dit pourquoi lui-même
+  t "The command 'python3' does not work here (see above): repair it, then run this again." >&2
+  exit 1
+fi
+
 USER_LEVEL=0
 if [ "${1:-}" = "--user" ]; then USER_LEVEL=1; fi
 
@@ -220,6 +254,10 @@ for p in "$ROOT" "$COORD_DIR" "$KB_BIN"; do
       t "Unsupported path (quote, backslash, dollar sign or backtick): %s" "$p" >&2
       exit 1 ;;
   esac
+  if ! python3 -I -c 'import os, sys; os.fsencode(sys.argv[1]).decode("utf-8")' "$p" 2>/dev/null; then
+    t "Unsupported path (its name is not UTF-8): %s" "$p" >&2
+    exit 1
+  fi
 done
 case "$ROOT" in
   *\ *) t "Warning: the project path contains a space; a shell command that quotes this path triggers a permission request and blocks the child. Prefer a folder without a space." >&2 ;;
@@ -298,6 +336,10 @@ esac
 # choisi depuis le front ou coord/set-mode.sh ; à l'installation, seuls auto et acceptEdits se donnent.
 PERM_PREV="$(prev CHILD_PERMISSION_MODE)"
 PERM_MODE="${PERMISSION_MODE:-${PERM_PREV:-auto}}"
+if [ "$PERM_MODE" = "bypassPermissions" ] && [ "$(id -u)" = "0" ]; then
+  t "Claude Code refuses the bypassPermissions mode for root. Use Helie from an ordinary account, or choose another mode (PERMISSION_MODE=auto)." >&2
+  exit 1
+fi
 case "$PERM_MODE" in
   auto) COORD_PERM_MODE=auto ;;
   acceptEdits) COORD_PERM_MODE=default ;;
@@ -310,9 +352,20 @@ case "$MAX_CHILDREN" in
   ''|*[!0-9]*) t "MAX_CHILDREN must be a number." >&2; exit 1 ;;
 esac
 
-for tool in claude gh python3; do
+for tool in claude gh; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    t "Warning: the command '%s' cannot be found on this machine." "$tool" >&2
+    if [ "$tool" = "claude" ] && [ -x "$HOME/.local/bin/claude" ]; then
+      t "Warning: claude is installed in ~/.local/bin, which is not in your PATH. Add this line to your shell's startup file, then open a new terminal: %s" 'export PATH="$HOME/.local/bin:$PATH"' >&2
+    else
+      t "Warning: the command '%s' cannot be found on this machine." "$tool" >&2
+      if [ "$tool" = "claude" ]; then
+        t "Install it with its official installer: %s" "https://docs.claude.com/en/docs/claude-code/setup" >&2
+      elif [ "$(uname -s)" = "Linux" ]; then
+        t "Install it from %s, not from the Ubuntu or Debian package, which is too old or broken." "https://cli.github.com" >&2
+      else
+        t "Install it from %s." "https://cli.github.com" >&2
+      fi
+    fi
   fi
 done
 
@@ -328,25 +381,27 @@ fi
 mkdir -p "$AGENTS_DIR" "$WORKFLOWS_DIR" coord "$(dirname "$KB_BIN")" "$FRONT_DIR" \
   "$COORD_DIR/project" "$COORD_DIR/children/_template" \
   "$COORD_DIR/knowledge" "$COORD_DIR/outputs" "$COORD_DIR/kb" "$COORD_DIR/graph"
+# Journaux, mémoire et liste des projets ne sont pas pour les autres comptes de la machine. Seulement notre
+# dossier : pas un autre choisi avec COORD_DIR ou HELIE_DATA, ni celui qu'un lien désigne.
+if [ -d "$HOME/.claude-coord" ] && [ ! -L "$HOME/.claude-coord" ] && [ -O "$HOME/.claude-coord" ]; then
+  chmod 700 "$HOME/.claude-coord"
+fi
 
 # La langue d'Helie (fr ou en), commune à tous les projets : HELIE_LANG si tu la donnes, sinon celle déjà
-# choisie (fichier lang des données du front, que le front change aussi), sinon celle du Mac.
+# choisie (fichier lang des données du front, que le front change aussi), sinon celle du système.
 if [ -n "${HELIE_LANG:-}" ]; then
   case "$HELIE_LANG" in
     fr|en) printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang" ;;
     *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
   esac
 elif [ ! -s "$FRONT_DIR/lang" ]; then
-  case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2)" in
-    fr) echo fr ;;
-    *) echo en ;;
-  esac > "$FRONT_DIR/lang"
+  helie_system_lang > "$FRONT_DIR/lang"
 fi
 HELIE_LANG="$(head -n 1 "$FRONT_DIR/lang")"
 # Pas exportée : le fichier lang suffit à ce que l'installeur lance, et le front, le superviseur et les sessions
 # lancés d'ici le relisent quand le front change de langue (une variable héritée resterait figée).
 export -n HELIE_LANG ORBITE_LANG  # ORBITE_LANG : l'ancien nom d'Helie, pas exporté non plus
-# La langue choisie ici (variable, fichier lang ou Mac) est celle de t pour la suite.
+# La langue choisie ici (variable, fichier lang ou système) est celle de t pour la suite.
 if [ "$I18N_LANG" != "$HELIE_LANG" ]; then I18N_LANG="$HELIE_LANG"; i18n_tsv; fi
 
 render() { # remplace les réglages du profil dans le texte lu sur stdin
@@ -357,20 +412,30 @@ render() { # remplace les réglages du profil dans le texte lu sur stdin
 }
 
 same_settings() { # same_settings <a> <b> : vrai si deux réglages ne diffèrent que par l'ordre des règles et par ce
-  # qui reste de l'ancien nom d'Helie (Orbite), gardé exprès pour les sessions lancées avant (voir merge_settings)
-  python3 - "$1" "$2" <<'__PY__' 2>/dev/null
-import json, sys
+  # qui reste de l'ancien nom d'Helie (Orbite), gardé exprès pour les sessions lancées avant (voir merge_settings), ou
+  # d'un ancien FRONT_PORT
+  FRONT_DENY_LIST="$FRONT_DENY" python3 - "$1" "$2" <<'__PY__' 2>/dev/null
+import json, os, re, sys
+def left_over(rule):
+    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
+                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
 def rules(path):
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
     for key in ("allow", "deny"):
         if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if r != "mcp__orbite__plan")
+            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
     if isinstance(doc.get("allowedMcpServers"), list):
         doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
     return doc
 sys.exit(0 if rules(sys.argv[1]) == rules(sys.argv[2]) else 1)
 __PY__
+}
+
+same_file() { # same_file <a> <b> : vrai si le contenu est le même ; cmp (diffutils) manque sur certaines machines
+  if command -v cmp >/dev/null 2>&1; then cmp -s "$1" "$2"; return; fi
+  python3 -I -c 'import filecmp, sys
+sys.exit(0 if filecmp.cmp(sys.argv[1], sys.argv[2], shallow=False) else 1)' "$1" "$2" 2>/dev/null
 }
 
 put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
@@ -396,7 +461,7 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
   if [ ! -e "$target" ]; then
     mv "$tmp" "$target"
     t "created: %s" "$target"
-  elif cmp -s "$tmp" "$target" || { [ "${target%settings.json}" != "$target" ] && same_settings "$tmp" "$target"; }; then
+  elif same_file "$tmp" "$target" || { [ "${target%settings.json}" != "$target" ] && same_settings "$tmp" "$target"; }; then
     rm -f "$tmp"
     t "unchanged: %s" "$target"
   else
@@ -413,7 +478,7 @@ tool() { # tool <chemin> : programme de l'outil lui-même (script, serveur) ; to
   if [ ! -e "$target" ]; then
     mv "$tmp" "$target"
     t "created: %s" "$target"
-  elif cmp -s "$tmp" "$target"; then
+  elif same_file "$tmp" "$target"; then
     rm -f "$tmp"
     t "unchanged: %s" "$target"
   else
@@ -440,7 +505,7 @@ merge_settings() { # merge_settings <fichier> [règles] : complète un fichier d
   local said
   said="$(mktemp)"
   FRONT_DENY_LIST="$FRONT_DENY" TOOL_ALLOW_LIST="${2:-}" python3 - "$1" "$1.new" "$said" <<'__PY__' || true
-import json, os, sys
+import json, os, re, sys
 cur_path, new_path = sys.argv[1], sys.argv[2]
 try:
     with open(cur_path, encoding="utf-8") as f:
@@ -489,11 +554,14 @@ if changed:
         f.write("\n")
     with open(sys.argv[3], "w", encoding="utf-8") as f:  # le bash affiche le message, dans la langue d'Helie
         f.write(cur_path)
+def left_over(rule):  # même règle que same_settings
+    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
+                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
 def rules(doc):  # l'ordre des règles ne compte pas, ni ce qui reste de l'ancien nom d'Helie (gardé plus haut)
     doc = json.loads(json.dumps(doc))
     for key in ("allow", "deny"):
         if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if r != "mcp__orbite__plan")
+            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
     if isinstance(doc.get("allowedMcpServers"), list):
         doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
     return doc
@@ -783,6 +851,9 @@ tool "$FRONT_BIN_DIR/i18n.py" < "$SRC/i18n.py"
 
 tool "$FRONT_BIN_DIR/locales/fr.json" < "$SRC/locales/fr.json"
 tool "$FRONT_BIN_DIR/VERSION" < "$SRC/VERSION"
+# Avant kb, qui l'importe : un nouveau kb ne doit jamais trouver l'ancien memfile.py.
+tool "$FRONT_BIN_DIR/memfile.py" < "$SRC/memfile.py"
+chmod +x "$MEMORY_BIN"
 
 # --------------------------------------------------------------------------
 # Base de connaissances : recherche locale (équivalent du RAG des projets)
@@ -803,9 +874,6 @@ tool "$FRONT_BIN_DIR/webpush.py" < "$SRC/webpush.py"
 
 tool "$FRONT_BIN_DIR/customview.py" < "$SRC/customview.py"
 chmod +x "$VIEW_BIN"
-
-tool "$FRONT_BIN_DIR/memfile.py" < "$SRC/memfile.py"
-chmod +x "$MEMORY_BIN"
 
 tool "$FRONT_BIN_DIR/planmcp.py" < "$SRC/planmcp.py"
 chmod +x "$PLAN_BIN"
@@ -927,7 +995,7 @@ if ! [ "$SRC" -ef "$FRONT_BIN_DIR" ]; then
     helie_from="$SRC/$helie_file"
     if [ "$helie_file" = install-coordinator.sh ]; then helie_from="$SRC/$(basename "$helie_self")"; fi
     helie_to="$FRONT_BIN_DIR/$helie_file"
-    if ! cmp -s "$helie_from" "$helie_to"; then
+    if ! same_file "$helie_from" "$helie_to"; then
       if ! { mkdir -p "$(dirname "$helie_to")" && cp "$helie_from" "$helie_to.tmp" && mv "$helie_to.tmp" "$helie_to"; } 2>/dev/null; then
         rm -f "$helie_to.tmp" 2>/dev/null || true
         helie_failed="$helie_file"
@@ -1072,6 +1140,9 @@ fi
 # --------------------------------------------------------------------------
 # Suite
 # --------------------------------------------------------------------------
+# Le système sait-il relancer le superviseur et le front à la connexion, et retenir la mise en veille ? Seul
+# launchd aujourd'hui : c'est ici que les services systemd s'ajouteront.
+starts_by_itself() { [ "$(uname -s)" = "Darwin" ]; }
 NEW_FILES="$(find "$AGENTS_DIR" "$WORKFLOWS_DIR" coord -maxdepth 1 -name '*.new' 2>/dev/null | sort || true)"
 if [ -n "$NEW_FILES" ]; then
   echo
@@ -1151,7 +1222,7 @@ t "- PR merging: AUTO_MERGE='%s'. When on, the supervisor merges the PR of a fin
 t "  its CI is green (method %s). Can be set from the front, project page, “Settings”." "$MERGE_METHOD"
 t "- When a PR is merged, the supervisor deletes the child's session and working folder"
 t "  (AUTO_CLEAN='%s' in coord/config.env). By hand: coord/clean-children.sh [name]." "$AUTO_CLEAN"
-t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"
+if starts_by_itself; then t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"; fi
 if [ "$FRONT_ON" = "on" ]; then
   t "- The front also lets you add a project and start its coordinator, without going through the terminal."
   t "- Switching account: the front lists your accounts and offers the switch (it relaunches the children on the new"
@@ -1159,7 +1230,9 @@ if [ "$FRONT_ON" = "on" ]; then
   t "  then add your accounts from the front (“Add an account”): you sign in yourself on Claude's page"
   t "  and paste the code. The weekly limit shown is that of the active account, and each account has its own."
 fi
-if [ "$AUTOSTART_ON" = "on" ]; then
+if ! starts_by_itself; then
+  t "- After a restart of this computer, start the front and the supervisor again: coord/start-coordinator.sh (then coord/resume-child.sh --all)."
+elif [ "$AUTOSTART_ON" = "on" ]; then
   t "- Once started, the supervisor and the front restart by themselves when you log in after a"
   t "  Mac restart. The coordinator and the children, however, do not restart by themselves: run"
   t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."

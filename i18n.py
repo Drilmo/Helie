@@ -12,7 +12,8 @@ tel quel en anglais (ou tant qu'il n'a pas de traduction). Chaque autre langue a
 
 La langue : HELIE_LANG (fr ou en) s'il est donné ; sinon le fichier « lang » des données du front
 (HELIE_DATA/lang, ou ~/.claude-coord/_front/lang), écrit par l'installeur et par le front ; sinon la langue du
-Mac (le français s'il est la première langue préférée) ; sinon l'anglais. Le fichier est relu au plus toutes les
+système : sur macOS la première langue préférée, ailleurs la première variable posée parmi LC_ALL, LC_MESSAGES,
+LANGUAGE (son premier élément) et LANG (le français si elle commence par « fr ») ; sinon l'anglais. Le fichier est relu au plus toutes les
 dix secondes : un changement fait depuis le front gagne aussi les autres programmes (superviseur, scripts).
 Helie s'appelait Orbite : ORBITE_LANG et ORBITE_DATA sont encore lus quand HELIE_LANG et HELIE_DATA manquent.
 
@@ -22,6 +23,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -62,6 +64,16 @@ def _mac_lang():
     return _state["mac"]
 
 
+def _system_lang():
+    """La langue du système, même règle que helie_system_lang dans i18n.sh."""
+    if sys.platform == "darwin":
+        return _mac_lang()
+    for name in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        if os.environ.get(name):
+            return os.environ[name].split(":")[0]
+    return ""
+
+
 def _resolve():
     env = (os.environ.get("HELIE_LANG") or os.environ.get("ORBITE_LANG") or "").strip().lower()
     if env in LANGS:
@@ -73,7 +85,7 @@ def _resolve():
             return code
     except OSError:
         pass
-    return "fr" if _mac_lang() == "fr" else "en"
+    return "fr" if _system_lang().startswith("fr") else "en"
 
 
 def lang():

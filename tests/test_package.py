@@ -245,7 +245,7 @@ class Command(unittest.TestCase):
                 self.assertNotIn(key, env)
             return subprocess.CompletedProcess([], 0, "created: x\nWarning: something to know\n")
         out = io.StringIO()
-        with mock.patch.object(cli, "run_installer", installer), mock.patch.object(cli, "macos_only", lambda: True), \
+        with mock.patch.object(cli, "run_installer", installer), mock.patch.object(cli, "supported_system", lambda: True), \
                 mock.patch.dict(os.environ, {"PROFILE": "max", "FRONT": "/some/folder", "AUTOSTART": "off"}), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["refresh"]), 0)
@@ -273,7 +273,7 @@ class Command(unittest.TestCase):
                                                "already exists and differs -> new version in coord/child-settings.json.new\n"
                                                "settings added to coord/config.env: PR_WATCH\nkept: y\n" % root)
         out = io.StringIO()
-        with mock.patch.object(cli, "run_installer", installer), mock.patch.object(cli, "macos_only", lambda: True), \
+        with mock.patch.object(cli, "run_installer", installer), mock.patch.object(cli, "supported_system", lambda: True), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["refresh"]), 0)
         env = seen[0]
@@ -292,7 +292,7 @@ class Command(unittest.TestCase):
         self.projects()
         write_json(os.path.join(self.tmp, "coord-beta", "outbox.json"), {"coordinator": [{"id": "1", "text": "x", "state": "sending"}]})
         with mock.patch.object(cli, "run_installer", side_effect=AssertionError("must wait")), \
-                mock.patch.object(cli, "macos_only", lambda: True), mock.patch.object(cli, "QUIET_WAIT", 0):
+                mock.patch.object(cli, "supported_system", lambda: True), mock.patch.object(cli, "QUIET_WAIT", 0):
             self.assertEqual(cli.main(["refresh"]), 1)
         write_json(os.path.join(self.tmp, "coord-beta", "outbox.json"), {"coordinator": [{"id": "1", "text": "x", "state": "queued"}]})
         self.assertEqual(cli.messages_on_their_way(cli.registered_projects()), [])

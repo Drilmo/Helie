@@ -32,6 +32,10 @@ case "$WANT" in
 esac
 
 if [ "$WANT" = "bypassPermissions" ]; then
+  if [ "$(id -u)" = "0" ]; then
+    t "Claude Code refuses the bypassPermissions mode for root: the sessions would fail at launch. Use Helie from an ordinary account." >&2
+    exit 3
+  fi
   # Claude Code n'accepte ce mode en arrière-plan que si TU as accepté son avertissement,
   # dans une session interactive. Ce script ne l'accepte jamais à ta place.
   if ! python3 - <<'__PY__'

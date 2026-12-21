@@ -201,6 +201,36 @@ sys.exit(0 if "x-coord-front" in r.headers else 1)
 __PY__
 }
 
+other_account() { # le port est celui du front d'un autre compte de l'ordinateur (voir turn_away dans front.py)
+  python3 - "$LOCAL/healthz" <<'__PY__' 2>/dev/null
+import sys, urllib.error, urllib.request
+try:
+    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=2)
+except urllib.error.HTTPError as exc:
+    sys.exit(0 if "x-coord-other" in exc.headers else 1)
+except Exception:
+    pass
+sys.exit(1)
+__PY__
+}
+free_port() { # le premier port libre après le nôtre
+  python3 - "$PORT" <<'__PY__' 2>/dev/null || echo $((PORT + 1))
+import socket, sys
+for port in range(int(sys.argv[1]) + 1, int(sys.argv[1]) + 50):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+    print(port)
+    sys.exit(0)
+sys.exit(1)
+__PY__
+}
+say_other_account() {
+  t "Port %s serves the front of another account on this computer. Write this line in %s/config.env, in place of the FRONT_PORT line, run helie refresh (it forbids the new port to your sessions), then start again: %s" "$PORT" "$FRONT" "FRONT_PORT='$(free_port)'" >&2
+}
+
 ts_info() { # affiche « <état> <adresse> » ; état : absent, hors-ligne, libre, nous, autre
   if [ -z "$TS" ]; then echo "absent -"; return; fi
   python3 - "$TS" "$TS_PORT" "$LOCAL" <<'__PY__'
@@ -350,6 +380,7 @@ case "${1:-status}" in
     fi
     if ! answers; then
       if agent_loaded && agent_ours; then
+        if other_account; then say_other_account; exit 1; fi
         t "The front is registered but not answering: port %s may be taken. See %s." "$PORT" "$LOG" >&2
         exit 1
       fi
@@ -364,6 +395,7 @@ except OSError:
 os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 &
       echo $! > "$PIDFILE"
       if ! wait_answers; then
+        if other_account; then say_other_account; exit 1; fi
         t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env." "$PORT" "$LOG" "$FRONT" >&2
         exit 1
       fi

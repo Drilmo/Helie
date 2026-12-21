@@ -75,6 +75,7 @@ import time
 
 import i18n  # noqa: E402,F401
 from i18n import _, N_  # noqa: E402,F401  (le code s'écrit en anglais : voir docs/i18n.md)
+import memfile  # noqa: E402
 
 VERSION = 2  # à changer quand le classement change : les historiques gardés sur disque sont alors relus
 BIG = 1000000  # octets : au-delà, un fichier est tenu pour produit (données, paquet recopié)
@@ -200,7 +201,7 @@ def repos_of(root):
         return []
     for n in names:
         full = os.path.join(root, n)
-        if not n.startswith(".") and os.path.isdir(full) and os.path.exists(os.path.join(full, ".git")):
+        if not n.startswith(".") and memfile.utf8_name(n) and os.path.isdir(full) and os.path.exists(os.path.join(full, ".git")):
             out.append((n, full))
     return out
 

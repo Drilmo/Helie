@@ -34,6 +34,10 @@ class InstallerFiles(unittest.TestCase):
         for rel in listed:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
 
+    def test_memfile_is_installed_before_kb(self):
+        text = installer()  # kb importe memfile
+        self.assertLess(text.index('tool "$FRONT_BIN_DIR/memfile.py"'), text.index('tool "$KB_BIN"'))
+
     def test_every_template_is_installed(self):
         listed = set(helie_files(installer()))
         for folder, _dirs, files in os.walk(os.path.join(ROOT, "templates")):

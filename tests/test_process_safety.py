@@ -224,7 +224,7 @@ class InstallerWrites(unittest.TestCase):
             script = "\n".join([
                 "set -euo pipefail", "FRONT_BIN_DIR=/nowhere", "t() { :; }", "render() { cat; }",
                 'mv() { printf "%%s\\n" "$1" >> "%s"; command mv "$@"; }' % seen,
-                shell_function(text, "put"), shell_function(text, "tool"),
+                shell_function(text, "same_file"), shell_function(text, "put"), shell_function(text, "tool"),
                 'cd "%s"' % out,
                 "echo a | tool t.sh", "echo b | tool t.sh", "echo b | tool t.sh",
                 "echo a | put p.txt", "echo b | put p.txt", "echo a | put p.txt", ""])

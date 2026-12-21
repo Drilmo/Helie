@@ -25,10 +25,10 @@ body:
     validations:
       required: true
   - type: input
-    id: macos
+    id: os
     attributes:
-      label: macOS version
-      placeholder: "for example 15.2"
+      label: Operating system and version
+      placeholder: "for example macOS 15.2, or Ubuntu 24.04 (say if it is WSL)"
     validations:
       required: true
   - type: input

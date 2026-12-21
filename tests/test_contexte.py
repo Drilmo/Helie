@@ -108,6 +108,7 @@ class TestTend(unittest.TestCase):
         self.update = mock.patch.object(F, "kb_update").start()
         self.start = mock.patch.object(F, "ollama_start").start()
         mock.patch.object(F, "ollama_installed", return_value=True).start()
+        mock.patch.object(F, "ollama_unit", return_value=False).start()
         mock.patch.object(F, "kb_progress", return_value={"running": False}).start()
         mock.patch.object(F, "rag_settings", return_value={"auto_ollama": True}).start()
         self.addCleanup(mock.patch.stopall)

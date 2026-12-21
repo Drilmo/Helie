@@ -901,7 +901,7 @@ CSS = """
 :root{--bg:#f6f5f2;--card:#fff;--ink:#1d1c1a;--mute:#6b6862;--line:#e3e0d9;--ok:#2e7d4f;--warn:#a05f00;--bad:#b3261e;--info:#2b5fa8}
 @media (prefers-color-scheme:dark){:root{--bg:#161614;--card:#1f1f1c;--ink:#ecebe6;--mute:#9a978f;--line:#33322e;--ok:#6fcf97;--warn:#f2b55a;--bad:#f28b82;--info:#8ab4f8}}
 *{box-sizing:border-box}
-body{margin:0;padding:24px 16px;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{margin:0;padding:24px 16px;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif}
 main{max-width:1000px;margin:0 auto}
 h1{font-size:22px;margin:0 0 4px}
 .sub{color:var(--mute);margin:0 0 20px}
