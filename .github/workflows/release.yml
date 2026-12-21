@@ -33,7 +33,7 @@ jobs:
       - name: Check the translations
         run: /usr/bin/python3 scripts/i18n_check.py --strict
       - name: Check the shell syntax
-        run: for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done
+        run: for f in install-coordinator.sh front.sh i18n.sh service.sh templates/coord/*.sh; do bash -n "$f"; done
       - name: Run the tests
         run: /usr/bin/python3 -m unittest discover -s tests -q
 

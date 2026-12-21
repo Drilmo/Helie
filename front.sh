@@ -8,8 +8,9 @@
 #   FRONT_TAILSCALE  on | off
 #   FRONT_ACTIONS    on | off : off remet le front en lecture seule (plus de changement de compte)
 #   FRONT_UPDATE_CHECK on | off : off, le front ne regarde plus sur pypi.org si une nouvelle version d'Helie existe
-#   FRONT_AUTOSTART  on | off : sur macOS, « start » inscrit aussi le front à l'ouverture de ta
-#                    session ; il repart seul après un redémarrage du Mac, jusqu'à « stop » (on)
+#   FRONT_AUTOSTART  on | off : « start » inscrit aussi le front à l'ouverture de ta session (launchd sur
+#                    macOS, unité « systemd --user » sous Linux : service.sh) ; il repart seul après un
+#                    redémarrage de l'ordinateur, jusqu'à « stop » (on)
 # Ce script n'ajoute et ne retire que SA publication Tailscale ; il ne touche jamais aux autres.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +27,8 @@ fi
 I18N_CATALOG="$BIN/locales/fr.json"
 # shellcheck source=/dev/null
 . "$BIN/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+# shellcheck source=/dev/null
+. "$BIN/service.sh" 2>/dev/null || { svc_ok() { return 1; }; svc_linger_hint() { :; }; }  # systemd (Linux)
 PORT="${FRONT_PORT:-8765}"
 TS_PORT="${FRONT_TS_PORT:-8443}"
 USE_TS="${FRONT_TAILSCALE:-on}"
@@ -39,6 +42,7 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 # « start » quand le front ne répond pas ; sinon « start » la corrige sur disque, sans interrompre le front.
 PROCESS_TYPE="Standard"
 DOMAIN="gui/$(id -u)"
+UNIT="helie-front"
 PIDFILE="$FRONT/front.pid"
 LOG="$FRONT/front.log"
 LOCAL="http://127.0.0.1:$PORT"
@@ -74,13 +78,18 @@ has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&
 # it can neither restart nor stop the real one. Same rule as the accounts (accounts.unsafe_for_writes).
 REAL_FRONT="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)/.claude-coord/_front"
 own_data() { [ "$(cd "$FRONT" 2>/dev/null && pwd -P)" = "$(cd "$REAL_FRONT" 2>/dev/null && pwd -P)" ]; }
-can_autostart() { [ "$AUTO" = "on" ] && has_launchd && own_data; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+can_autostart() { [ "$AUTO" = "on" ] && { has_launchd || svc_ok; } && own_data; }
+# agent_* : l'inscription à l'ouverture de session, launchd ou unité systemd.
+agent_loaded() {
+  if svc_ok; then svc_live "$UNIT"; return; fi
+  has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+}
 # L'inscription existante lance-t-elle bien CE script ? On ne touche jamais à celle d'une autre installation.
 # Les chemins sont comparés une fois résolus : le script est souvent appelé par un lien (~/.claude-coord/_bin
 # vers le dépôt) alors que l'inscription nomme le dépôt, ou l'inverse. Inscription illisible : comparaison du texte.
 agent_ours() {
   own_data || return 1
+  if svc_ok; then svc_ours "$UNIT" "$BIN/front.sh"; return; fi
   [ -f "$PLIST" ] || return 1
   local rc=0
   python3 - "$PLIST" "$BIN/front.sh" <<'__PY__' || rc=$?
@@ -96,7 +105,10 @@ __PY__
   if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$PLIST"; return; fi
   return "$rc"
 }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_foreign() {
+  if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
+  [ -f "$PLIST" ] && ! agent_ours
+}
 wait_answers() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if answers; then return 0; fi
@@ -178,6 +190,8 @@ sys.exit(r.returncode)
 __PY__
 }
 wake_agent() { # relance le front inscrit ; si son inscription date d'avant la priorité normale, la refait
+  # systemd : relance directe, même demandée par le front (mise à jour depuis la page), grâce à KillMode=process.
+  if svc_ok; then svc_start "$UNIT" "$BIN/front.sh" "$LOG" || true; return 0; fi
   if plist_current || ! fix_plist; then
     launchctl kickstart -k "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
   elif reload_agent; then
@@ -357,6 +371,8 @@ case "${1:-status}" in
         if ! answers; then
           wake_agent
           wait_answers_long || true
+        elif svc_ok; then
+          svc_refresh "$UNIT" "$BIN/front.sh" "$LOG" || true  # l'environnement retenu vaudra à la prochaine relance
         elif ! plist_current; then
           fix_plist || true
         fi
@@ -364,17 +380,25 @@ case "${1:-status}" in
       if ! agent_loaded || ! agent_ours; then
         # Pas (ou plus) inscrit : on arrête une éventuelle instance simple, puis on inscrit.
         if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; sleep 1; fi
-        write_plist
         REGISTERED=0
-        for _ in 1 2 3 4; do
-          if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-          sleep 2
-        done
+        if svc_ok; then
+          if svc_start "$UNIT" "$BIN/front.sh" "$LOG"; then REGISTERED=1; fi
+        else
+          write_plist
+          for _ in 1 2 3 4; do
+            if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
+            sleep 2
+          done
+        fi
         if [ "$REGISTERED" = "1" ]; then
           wait_answers_long || true
         else
           t "Startup registration failed: plain start, without automatic restart." >&2
-          rm -f "$PLIST"
+          if svc_ok; then
+            if agent_ours; then svc_stop "$UNIT"; fi
+          else
+            rm -f "$PLIST"
+          fi
         fi
       fi
     fi
@@ -403,6 +427,7 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
     publish || true
     write_identity || true
     show
+    svc_linger_hint
     ;;
   restart)
     # Recharge le programme du front (après une mise à jour), sans toucher à la publication Tailscale.
@@ -418,8 +443,12 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
     ;;
   stop)
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      if svc_ok; then
+        svc_stop "$UNIT"
+      else
+        if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
+        rm -f "$PLIST"
+      fi
     fi
     if [ -n "$TS" ]; then
       read -r state _url < <(ts_info)

@@ -25,6 +25,7 @@ the approach.
 | `install-coordinator.sh` | the installer: it puts the programs below and the files of `templates/` in place |
 | `front.py`, `ui.py` | the front's server and its pages (HTML rendered on the server, no framework) |
 | `front.sh` | start, stop and Tailscale publication of the front |
+| `service.sh` | Linux: the `systemd --user` units and sleep prevention, loaded by `front.sh` and `coord/watch.sh` |
 | `stats.py`, `codestats.py` | statistics: tokens and CI, then lines of code, languages and contributors |
 | `accounts.py`, `autoswitch.py` | Claude accounts (through claude-swap) and the automatic switch |
 | `memfile.py`, `kb` | the project memory and the knowledge base |
@@ -82,7 +83,7 @@ in [docs/i18n.md](docs/i18n.md). Read it before you touch a user-facing text.
 ```sh
 python3 scripts/i18n_check.py --strict           # every text shown to users is translated
 python3 -m unittest discover -s tests            # no dependency
-for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done  # shell syntax
+for f in install-coordinator.sh front.sh i18n.sh service.sh templates/coord/*.sh; do bash -n "$f"; done  # shell syntax
 ```
 
 The last one catches shell syntax errors in the installer and in the scripts. `bash -n` checks only the first file
@@ -92,7 +93,9 @@ Test on Python 3.9, the one that ships with macOS, and on a recent Python too wh
 
 Linux is tested too: the shell scripts must work with the bash 3.2 and the BSD tools of macOS and with the GNU tools
 of Linux. If you change a script or call a system command, run the tests on both when you can (a container is enough
-for Linux). CI also
+for Linux). The test of
+real `systemd --user` units runs only with `HELIE_TEST_SYSTEMD=1` (CI sets it on Ubuntu); its unit has a name of its
+own and runs a stand-in program. CI also
 builds the package and checks it (`scripts/check_package.py`): every file the installer reads must be in it.
 
 ## The package and releases
@@ -128,12 +131,12 @@ Installed Helies see the new version within a day, in the front and with `helie 
 ## Testing the installer safely
 
 Never run the installer against your real home folder. It writes in `~/.claude`, `~/.claude-coord` and
-`~/Library/LaunchAgents` (macOS).
+`~/Library/LaunchAgents` (macOS) or `~/.config/systemd/user` (Linux).
 
 Use a throwaway `HOME` and keep everything else off or away from your real setup:
 
 - `HOME` set to a new temporary folder.
-- `FRONT=off` and `AUTOSTART=off`, so that nothing starts and nothing registers with launchd.
+- `FRONT=off` and `AUTOSTART=off`, so that nothing starts and nothing registers with launchd or systemd.
 - Another `FRONT_PORT` than the default, if a test needs the front.
 - Fake `claude`, `gh`, `cswap` and `tailscale` commands, put first on `PATH`. Small scripts that print a fixed
   answer are enough.

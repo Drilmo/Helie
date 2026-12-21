@@ -48,6 +48,7 @@ packages = ["helie"]
 "VERSION" = "helie/VERSION"
 "install-coordinator.sh" = "helie/install-coordinator.sh"
 "i18n.sh" = "helie/i18n.sh"
+"service.sh" = "helie/service.sh"
 "i18n.py" = "helie/i18n.py"
 "kb" = "helie/kb"
 "front.py" = "helie/front.py"
@@ -73,6 +74,7 @@ include = [
     "/VERSION",
     "/install-coordinator.sh",
     "/i18n.sh",
+    "/service.sh",
     "/i18n.py",
     "/kb",
     "/front.py",

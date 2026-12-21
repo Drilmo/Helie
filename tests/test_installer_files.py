@@ -30,7 +30,7 @@ class InstallerFiles(unittest.TestCase):
         self.assertIn("IFS= read -r -d '' I18N_SH < \"$SRC/i18n.sh\" || true", text.split("\n"))
         listed = helie_files(text)
         self.assertEqual(len(listed), len(set(listed)))
-        self.assertEqual(sorted(read + ["i18n.sh"]), sorted(listed))
+        self.assertEqual(sorted(set(read) | {"i18n.sh"}), sorted(listed))
         for rel in listed:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
 

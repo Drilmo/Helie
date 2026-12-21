@@ -20,7 +20,7 @@ import planning  # noqa: E402
 
 # Les programmes entièrement traduits ; chaque étape de la traduction en ajoute.
 DONE = ["planning.py", "i18n.py", "front.py", "stats.py", "memfile.py", "customview.py", "kb", "planmcp.py", "accounts.py",
-        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh", "i18n.sh"]
+        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh", "i18n.sh", "service.sh"]
 DONE += [p for p in i18n_check.PROGRAMS if p.startswith("templates" + os.sep)]  # the coord/ scripts
 
 

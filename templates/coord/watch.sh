@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Superviseur local, sans tokens : met à jour la vue d'ensemble chaque minute, note les
-# événements, envoie les notifications, rafraîchit la carte du code et garde le Mac éveillé.
+# événements, envoie les notifications, rafraîchit la carte du code et retient la mise en veille.
 # Usage : coord/watch.sh start | stop | status | once | run
-# Avec AUTOSTART='on' dans coord/config.env (macOS), « start » l'inscrit aussi à l'ouverture de
-# ta session : il repart seul après un redémarrage du Mac, jusqu'à ce que tu fasses « stop ».
+# Avec AUTOSTART='on' dans coord/config.env, « start » l'inscrit aussi à l'ouverture de ta session
+# (launchd sur macOS, unité « systemd --user » sous Linux : coord/service.sh) : il repart seul après un
+# redémarrage de l'ordinateur, jusqu'à ce que tu fasses « stop ».
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -11,11 +12,14 @@ cd "$ROOT"
 source coord/config.env
 # shellcheck source=/dev/null
 . "$ROOT/coord/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+# shellcheck source=/dev/null
+. "$ROOT/coord/service.sh" 2>/dev/null || { svc_ok() { return 1; }; svc_linger_hint() { :; }; svc_keep_awake() { :; }; }
 PIDFILE="$COORD_DIR/watch.pid"
 LOG="$COORD_DIR/watch.log"
 LABEL="com.claude-coord.watch.$(printf '%s' "${PROJECT_NAME:-projet}" | tr -c 'A-Za-z0-9._-' '-')"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
+UNIT="helie-watch-${LABEL#com.claude-coord.watch.}"  # même nettoyage du nom que l'étiquette launchd
 
 # La ligne de commande d'un pid : /proc quand il se lit, sinon ps (en UTF-8 : sinon macOS maquille les accents).
 cmd_of() {
@@ -37,11 +41,21 @@ running() {
   case "$dir" in /*) [ "$dir" -ef "$ROOT" ] ;; esac  # -ef : le même dossier, liens résolus
 }
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
-can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && has_launchd; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && { has_launchd || svc_ok; }; }
+# agent_* : l'inscription à l'ouverture de session, launchd ou unité systemd.
+agent_loaded() {
+  if svc_ok; then svc_live "$UNIT"; return; fi
+  has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+}
 # L'inscription existante lance-t-elle bien CE projet ? On ne touche jamais à celle d'un autre.
-agent_ours() { [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"; }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_ours() {
+  if svc_ok; then svc_ours "$UNIT" "$ROOT/coord/watch.sh"; return; fi
+  [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"
+}
+agent_foreign() {
+  if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
+  [ -f "$PLIST" ] && ! agent_ours
+}
 wait_running() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if running; then return 0; fi
@@ -97,8 +111,9 @@ case "${1:-start}" in
     ;;
   run)
     echo $$ > "$PIDFILE"
-    # Empêche la mise en veille tant que le superviseur tourne (macOS).
+    # Empêche la mise en veille tant que le superviseur tourne (macOS : caffeinate ; Linux : systemd-inhibit).
     if command -v caffeinate >/dev/null 2>&1; then caffeinate -i -w $$ & fi
+    svc_keep_awake $$
     n=0
     while :; do
       python3 "$ROOT/coord/overview.py" "$ROOT" >> "$LOG" 2>&1 || true
@@ -133,20 +148,30 @@ case "${1:-start}" in
     fi
     if running; then
       t "Supervisor already running (PID %s)." "$(cat "$PIDFILE")"
+      # Unité systemd : refaite sans relancer ; l'environnement retenu vaudra à la prochaine relance.
+      if can_autostart && svc_ok && agent_ours; then svc_refresh "$UNIT" "$ROOT/coord/watch.sh" "$LOG" || true; fi
     elif can_autostart; then
-      write_plist
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; sleep 1; fi
       REGISTERED=0
-      for _ in 1 2 3 4; do
-        if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-        sleep 2
-      done
+      if svc_ok; then
+        if svc_start "$UNIT" "$ROOT/coord/watch.sh" "$LOG"; then REGISTERED=1; fi
+      else
+        write_plist
+        if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; sleep 1; fi
+        for _ in 1 2 3 4; do
+          if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
+          sleep 2
+        done
+      fi
       if [ "$REGISTERED" = "1" ] && { wait_running || wait_running; }; then
         t "Supervisor started (PID %s). It will restart on its own when you log in, until coord/watch.sh stop." "$(cat "$PIDFILE")"
       else
         t "Startup registration failed: plain launch." >&2
-        launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-        rm -f "$PLIST"
+        if svc_ok; then
+          if agent_ours; then svc_stop "$UNIT"; fi
+        else
+          launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+          rm -f "$PLIST"
+        fi
         detached_run
         t "Supervisor started (PID %s)." "$!"
       fi
@@ -157,15 +182,21 @@ case "${1:-start}" in
     t "Overview: %s" "$COORD_DIR/overview.html"
     # Le front est commun à tous les projets : on le démarre s'il ne tourne pas, on ne l'arrête jamais d'ici.
     if [ "${FRONT:-on}" = "on" ] && [ -x "${FRONT_SH:-}" ]; then
-      "$FRONT_SH" start || true
+      "$FRONT_SH" start || true  # il dit lui-même ce qu'il en est de la déconnexion (linger)
+    else
+      svc_linger_hint
     fi
     ;;
   stop)
     WAS=0
     if running; then WAS=1; fi
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      if svc_ok; then
+        svc_stop "$UNIT"
+      else
+        if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
+        rm -f "$PLIST"
+      fi
     fi
     if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
     rm -f "$PIDFILE"
