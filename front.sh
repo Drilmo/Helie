@@ -347,7 +347,7 @@ publish() { # publie sur Tailscale si son port est libre ; échoue seulement si 
 }
 
 show() {
-  if answers; then t "Front running on this Mac: %s/" "$LOCAL"; else t "Front stopped."; fi
+  if answers; then t "Front running on this computer: %s/" "$LOCAL"; else t "Front stopped."; fi
   if stuck; then t "Automatic restart: unknown, systemd is not answering."
   elif agent_loaded && agent_ours; then t "Automatic restart: active."
   elif [ "$(uname)" = "Linux" ] && ! svc_ok; then t "Automatic restart: not available here (no systemd --user)."
@@ -358,8 +358,8 @@ show() {
     nous)       t "From your Tailscale devices: %s" "$url" ;;
     libre)      t "Not published on Tailscale yet (front.sh start does it)." ;;
     autre)      t "Tailscale port %s is already used for something else: change FRONT_TS_PORT in %s/config.env." "$TS_PORT" "$FRONT" ;;
-    hors-ligne) t "Tailscale isn't connected: the front can only be read on this Mac." ;;
-    absent)     t "Tailscale not found: the front can only be read on this Mac." ;;
+    hors-ligne) t "Tailscale isn't connected: the front can only be read on this computer." ;;
+    absent)     t "Tailscale not found: the front can only be read on this computer." ;;
   esac
 }
 

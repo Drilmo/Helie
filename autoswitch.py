@@ -526,7 +526,7 @@ class Runner:
             entry = {"event": "helie-exit", "code": code, "stderr": [clean(x) for x in tail]}
             if missing:
                 why = getattr(self, "launch_error", "")
-                text = _("claude-swap could not be launched: %s") % why if why else _("claude-swap was not found on this Mac")
+                text = _("claude-swap could not be launched: %s") % why if why else _("claude-swap was not found on this computer")
                 entry["stderr"] = [text]
                 entry["missing"] = True
                 self.own_error(text)

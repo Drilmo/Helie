@@ -19,6 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `coord/start-coordinator.sh` says when the coordinator did not start, or when Claude Code does not seem to be signed in.
 - A PDF left out of the search because `pdftotext` was missing is read once that tool is installed.
 
+### Changed
+
+- Pages and messages say "this computer" instead of "this Mac", except for what only macOS does.
+
 ### Security
 
 - Linux, computer shared by several accounts: the front refuses connections from the other accounts. macOS is not

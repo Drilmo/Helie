@@ -171,7 +171,7 @@ class Accounts(unittest.TestCase):
         self.assertNotIn("<details", h)
         for href in ("/switch?account=", "/accounts/rename", "/accounts/remove", "/accounts/add", "/statistiques#marge"):
             self.assertNotIn(href, h)
-        self.assertIn("Changer ou ajouter un compte se fait depuis ce Mac", h)
+        self.assertIn("Changer ou ajouter un compte se fait depuis cet ordinateur", h)
 
     def test_relogin_stays_in_view(self):
         acc = {"tool": True, "accounts": [account(1, 40, True), account(2, 10, status="relogin_required")]}
@@ -181,7 +181,7 @@ class Accounts(unittest.TestCase):
         self.assertIn('action="/accounts/login/start"', row)
         self.assertIn("Connexion expirée", row)
         viewer = home(acc=acc, can_act=False)
-        self.assertIn('<p class="relogin-note">La reconnexion se fait depuis ce Mac', viewer)
+        self.assertIn('<p class="relogin-note">La reconnexion se fait depuis cet ordinateur', viewer)
 
     def test_active_relogin(self):
         acc = {"tool": True, "accounts": [account(1, 40, True, status="relogin_required")]}

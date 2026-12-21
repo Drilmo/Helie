@@ -839,7 +839,7 @@ class TestFront(Base):
 
     def test_other_cswap_notice(self):
         t = plain(ui.autoswitch(info(other=4321), "T", None, True))
-        self.assertIn("Un autre cswap auto tourne sur ce Mac (pid 4321) : deux bascules automatiques se gêneraient.", t)
+        self.assertIn("Un autre cswap auto tourne sur cet ordinateur (pid 4321) : deux bascules automatiques se gêneraient.", t)
         self.assertNotIn("autre cswap auto", plain(ui.autoswitch(info(), "T", None, True)))
 
     LISTING = (" 100     1 /sbin/launchd\n"
@@ -873,9 +873,9 @@ class TestFront(Base):
         self.assertNotIn("vieille erreur", t)
         t = plain(ui.autoswitch(info(running=False, status={"started": started, "lastError": new}), "T", None, True, now=NOW))
         self.assertIn("Dernière erreur (claude-swap : erreur neuve)", t)
-        own = dict(new, text="claude-swap est introuvable sur ce Mac", source="helie")
+        own = dict(new, text="claude-swap est introuvable sur cet ordinateur", source="helie")
         t = plain(ui.autoswitch(info(running=False, status={"started": started, "lastError": own}), "T", None, True, now=NOW))
-        self.assertIn("Dernière erreur : claude-swap est introuvable sur ce Mac.", t)
+        self.assertIn("Dernière erreur : claude-swap est introuvable sur cet ordinateur.", t)
         self.assertNotIn("(claude-swap : claude-swap est introuvable", t)
 
     def test_threshold_line_with_weekly(self):
@@ -1301,9 +1301,9 @@ class TestRobust(Base):
             self.assertTrue(wait_for(lambda: auto.status().get("state") == "waiting"))
             exit_ev = next(h for h in auto.history() if h["event"] == "helie-exit")
             self.assertTrue(exit_ev["missing"])
-            self.assertEqual(auto.status()["lastError"], {"text": "claude-swap est introuvable sur ce Mac", "source": "helie", "ts": auto.status()["lastError"]["ts"]})
+            self.assertEqual(auto.status()["lastError"], {"text": "claude-swap est introuvable sur cet ordinateur", "source": "helie", "ts": auto.status()["lastError"]["ts"]})
             text = plain(ui.autoswitch(info(running=True, status=auto.status(), history=auto.history()), "T", None, True))
-            self.assertIn("claude-swap est introuvable sur ce Mac", text)
+            self.assertIn("claude-swap est introuvable sur cet ordinateur", text)
             self.assertNotIn("code None", text)
             self.assertNotIn("code )", text)
             self.assertEqual(self.trapped(), "")

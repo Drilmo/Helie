@@ -241,6 +241,16 @@ class Units(unittest.TestCase):
         self.assertEqual(i18n.upper_first(""), "")
 
 
+class Computer(unittest.TestCase):
+    def test_the_mac_is_named_only_for_what_macos_alone_does(self):
+        """Helie tourne aussi sous Linux : ailleurs, c'est « this computer »."""
+        alone = ("iMessage", "Messages", "MacParakeet", "macparakeet", "AppleScript", "macOS", "brew", "keychain")
+        with open(os.path.join(ROOT, "locales", "fr.json"), encoding="utf-8") as f:
+            texts = json.load(f)
+        self.assertEqual([k for k in texts if "Mac" in k.split() + k.replace("'", " ").replace(".", " ").split()
+                          and not any(w in k for w in alone)], [])
+
+
 class Display(unittest.TestCase):
     def setUp(self):
         self.before = i18n.lang()

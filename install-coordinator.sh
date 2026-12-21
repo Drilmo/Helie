@@ -911,9 +911,9 @@ chmod +x "$FRONT_SH"
 
 {
   printf '# %s\n' "$(t "Settings of the tracking front (shared by all projects).")"
-  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this Mac only")"
+  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this computer only")"
   printf "FRONT_TS_PORT='8443'    # %s\n" "$(t "port published on your Tailscale network")"
-  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this Mac only")"
+  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this computer only")"
   printf "FRONT_AUTOSTART='on'    # %s\n" "$(t "on: once started, the front restarts by itself when you log in (macOS, or Linux with systemd --user)")"
   printf "FRONT_ACTIONS='on'      # %s\n" "$(t "off: read-only, the front no longer offers to switch account")"
   printf "FRONT_UPDATE_CHECK='on' # %s\n" "$(t "off: the front no longer looks on pypi.org for a new version of Helie")"
@@ -1246,7 +1246,7 @@ if ! starts_by_itself; then
 elif [ "$AUTOSTART_ON" = "on" ]; then
   if [ "$(uname -s)" = "Darwin" ]; then
     t "- Once started, the supervisor and the front restart by themselves when you log in after a"
-    t "  Mac restart. The coordinator and the children, however, do not restart by themselves: run"
+    t "  restart of this computer. The coordinator and the children, however, do not restart by themselves: run"
     t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."
   else
     t "- Once started, the supervisor and the front restart by themselves when you log in after a restart"
