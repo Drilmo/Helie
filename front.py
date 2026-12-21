@@ -37,6 +37,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -6892,11 +6893,76 @@ def login_page(flow):
                     number=flow.target)
 
 
+def proc_address(address, mapped=False):
+    """(adresse IPv4, port) comme /proc/net/tcp l'écrit ; mapped : comme tcp6 écrit ::ffff:a.b.c.d."""
+    raw = socket.inet_aton(address[0])
+    if mapped:
+        raw = bytes(10) + b"\xff\xff" + raw
+    words = "".join("%08X" % int.from_bytes(raw[i:i + 4], sys.byteorder) for i in range(0, len(raw), 4))
+    return "%s:%04X" % (words, address[1])
+
+
+def peer_ok(client, server, proc="/proc"):
+    """Linux : le bout client de cette connexion locale est-il à notre compte, ou à root (tailscaled, relais de
+    WSL) ? client et server sont des (adresse IPv4, port). Vrai aussi quand /proc/net/tcp ne se lit pas."""
+    allowed = (os.geteuid(), 0)  # front lancé par root : root seul
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.002)  # la table se lit par morceaux : une ligne peut manquer à une lecture
+        for name, mapped in (("tcp", False), ("tcp6", True)):
+            try:
+                with open(os.path.join(proc, "net", name)) as f:
+                    rows = f.read().splitlines()
+            except OSError:
+                if mapped:
+                    break  # pas d'IPv6 sur cette machine
+                return True
+            ends = [proc_address(client, mapped), proc_address(server, mapped)]
+            for row in rows:
+                cells = row.split()
+                if len(cells) > 9 and cells[1:3] == ends:
+                    # inode 0 : socket déjà fermée par son programme, montrée au nom de root quel qu'en soit l'auteur
+                    return cells[9] != "0" and int(cells[7]) in allowed
+    try:  # WSL en réseau « mirrored » : un client venu de Windows n'a pas de ligne
+        with open(os.path.join(proc, "sys", "kernel", "osrelease")) as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CoordFront/1"
 
     def log_message(self, fmt, *args):
         return
+
+    def handle(self):
+        """Ordinateur partagé : un autre compte est refusé avant qu'on lise quoi que ce soit de sa demande."""
+        if sys.platform.startswith("linux"):
+            try:
+                ok = peer_ok(self.connection.getpeername(), self.connection.getsockname())
+                self.connection.getpeername()  # coupée pendant le contrôle : sous WSL, l'absence de ligne la ferait passer
+            except OSError:
+                return None
+            if not ok:
+                return self.turn_away()
+        return super().handle()
+
+    def turn_away(self):
+        """403 sans X-Coord-Front ni rien de la page : le « front.sh start » d'un autre compte voit un port pris."""
+        data = (_("Access refused: this dashboard belongs to another user account on this computer.") + "\n").encode()
+        try:
+            self.connection.sendall(b"HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                                    b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(data), data))
+            # La demande est jetée sans être lue comme telle : fermer avec des octets en attente couperait la
+            # connexion avant que le client ait la réponse.
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(0.5)
+            end = time.monotonic() + 1
+            while time.monotonic() < end and self.connection.recv(65536):
+                pass
+        except OSError:
+            pass
 
     # --- qui demande ? -------------------------------------------------------
     def identity(self):

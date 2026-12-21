@@ -247,9 +247,10 @@ both remove their start-up registration.
 
 ## Security
 
-The front listens on `127.0.0.1` and is published only on your Tailscale network, never on the Internet. Only the
-Mac's owner can act: the other members of the network can only read. Every form carries a token specific to the
-installation. Details, and how to report a vulnerability: [SECURITY.md](https://github.com/Drilmo/Helie/blob/main/SECURITY.md).
+The front listens on `127.0.0.1` and is published only on your Tailscale network, never on the Internet. Only you,
+the owner, can act: the other members of the network can only read. On Linux, the computer's other user accounts are
+refused; on macOS they are not yet, so do not run the front on a Mac shared by several open sessions. Every form
+carries a token specific to the installation. Details, and how to report a vulnerability: [SECURITY.md](https://github.com/Drilmo/Helie/blob/main/SECURITY.md).
 
 Claude Code sessions edit code and run commands. Read `coord/child-settings.json`, the list of what children may
 do without asking you, before you start a project.

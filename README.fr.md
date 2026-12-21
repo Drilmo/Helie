@@ -246,9 +246,10 @@ tous deux retirent leur inscription au démarrage.
 
 ## Sécurité
 
-Le front écoute sur `127.0.0.1` et n'est publié que sur ton réseau Tailscale, jamais sur Internet. Seul le
-propriétaire du Mac peut agir : les autres membres du réseau ne font que lire. Chaque formulaire porte un jeton
-propre à l'installation. Détails, et comment signaler une faille : [SECURITY.md](SECURITY.md) (en anglais).
+Le front écoute sur `127.0.0.1` et n'est publié que sur ton réseau Tailscale, jamais sur Internet. Toi seul,
+le propriétaire, peux agir : les autres membres du réseau ne font que lire. Sous Linux, les autres comptes de
+l'ordinateur sont refusés ; sous macOS pas encore, donc ne lance pas le front sur un Mac où plusieurs sessions sont
+ouvertes. Chaque formulaire porte un jeton propre à l'installation. Détails, et comment signaler une faille : [SECURITY.md](SECURITY.md) (en anglais).
 
 Les sessions de Claude Code modifient du code et lancent des commandes. Relis `coord/child-settings.json`, la
 liste de ce que les enfants font sans te demander, avant de lancer un projet.

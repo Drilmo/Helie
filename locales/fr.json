@@ -390,6 +390,7 @@
 "AUTOSTART must be on or off.": "AUTOSTART doit valoir on ou off.",
 "AUTO_CLEAN must be on or off.": "AUTO_CLEAN doit valoir on ou off.",
 "AUTO_MERGE must be on or off.": "AUTO_MERGE doit valoir on ou off.",
+"Access refused: this dashboard belongs to another user account on this computer.": "Accès refusé : ce front appartient à un autre compte de cet ordinateur.",
 "Account %d": "Compte %d",
 "Account %d added%s. The active account has not changed.": "Compte %d ajouté%s. Le compte actif n'a pas changé.",
 "Account %s": "Compte %s",
