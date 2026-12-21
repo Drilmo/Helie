@@ -92,6 +92,16 @@ def same_section(section):
     return out
 
 
+def utf8_name(name):
+    """Faux pour un nom de fichier qui n'est pas de l'UTF-8 (possible sous Linux) : il ne peut entrer ni dans une page
+    ni dans SQLite, on le laisse de côté."""
+    try:
+        name.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def base(coord):
     return os.path.join(coord, "project")
 
@@ -124,7 +134,7 @@ def stamp_now(ts=None):
 def names(coord):
     """Les fichiers de mémoire du projet, index compris."""
     try:
-        found = os.listdir(base(coord))
+        found = [n for n in os.listdir(base(coord)) if utf8_name(n)]
     except OSError:
         return []
     return sorted(n for n in found if n.endswith(".md") and not n.startswith(".") and n not in NOT_MEMORY

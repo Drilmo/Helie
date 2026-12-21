@@ -69,7 +69,7 @@ __COMMENT__
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;background:var(--fond);color:var(--texte);-webkit-font-smoothing:antialiased;overflow-wrap:break-word;
-  font:400 17px/24px -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif}
+  font:400 17px/24px -apple-system,BlinkMacSystemFont,system-ui,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif}
 main{max-width:720px;margin:0 auto;padding:20px 20px 48px}
 h1,h2,p,ul,ol{margin:0;padding:0}
 ul,ol{list-style:none}

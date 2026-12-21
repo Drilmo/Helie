@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 import unicodedata
 import urllib.parse
@@ -91,7 +92,7 @@ CSS = """
   --panneau:#ffffff;--pastille-panneau:var(--surface);--indice-panneau:#63625c;--survol:rgba(20,20,19,.035);--survol-appui:rgba(20,20,19,.07);
   --e1:4px;--e2:8px;--e3:12px;--e4:16px;--e5:20px;--e6:24px;--e7:32px;--e8:40px;
   --marge:var(--e5);--retrait:32px;
-  --police:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --police:-apple-system,BlinkMacSystemFont,system-ui,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,monospace;
   --cote-fond:#f3f1eb;--cote-ici:#ffffff;
 }
@@ -5963,6 +5964,10 @@ def settings(slug, s, mode, token, glob, saved=False, coordinator=None, default_
 # ---------------------------------------------------------------------------
 # Changement de mode
 # ---------------------------------------------------------------------------
+ROOT_NO_BYPASS = N_("The front runs as root, and Claude Code refuses the no-guardrails mode for root. Use an ordinary "
+                    "account to turn it on.")
+
+
 def mode(slug, current, token, glob, result=None):
     out = [header("/p/%s/" % slug, _("Back to project %s") % slug, _("Permission mode")),
            '<p class="intro">%s</p>'
@@ -5989,7 +5994,9 @@ def mode(slug, current, token, glob, result=None):
                 _("The project's prohibitions (push to main, force push, PR merge, account change) are still applied to "
                   "recognized commands, but an agent without guardrails can get around them.")])
         form = ""
-        if not active:
+        if danger and os.geteuid() == 0:
+            form = '<p class="ligne-statut libre">%s</p>' % _(ROOT_NO_BYPASS)  # i18n-ok : ROOT_NO_BYPASS vient de N_()
+        elif not active:
             form = ('<form class="ligne-suite" method="post" action="/p/%s/mode"><input type="hidden" name="token" value="%s">'
                     '<input type="hidden" name="mode" value="%s">' % (e(slug), e(token), e(key)))
             if danger:
@@ -6519,6 +6526,8 @@ def rag_section(slug, rag, token, now):
     if st.get("last_error"):
         text += " " + e(_("The last update stopped on an error: %s.") % st["last_error"])
     out = [annonce(kind, e(st.get("title") or ""), text, '<div class="rangee">%s</div>' % buttons if buttons else "")]
+    if st.get("command"):  # à copier : d'un toucher, toute la commande est sélectionnée
+        out.append('<pre class="terminal" style="user-select:all;-webkit-user-select:all">%s</pre>' % e(st["command"]))
     facts = []
     if h and not h.get("error"):
         if h.get("keywords") is not None:
@@ -6558,7 +6567,8 @@ def rag_section(slug, rag, token, now):
     if facts:
         out.append('<div class="panneau panneau-texte"><dl class="faits">%s</dl></div>' % "".join(facts))
     rows = []
-    if token:
+    unit = rag.get("unit")  # Ollama service du système : le front ne le rouvre pas
+    if token and not unit:
         auto = rag.get("auto")
         rows.append('<li class="ligne bascule">%s<h3 class="ligne-titre"><label for="rag-auto">%s</label></h3>'
                     '<span class="ligne-age"><form method="post" action="/p/%s/recherche"><input type="hidden" name="token" value="%s">'
@@ -6569,7 +6579,9 @@ def rag_section(slug, rag, token, now):
                        " checked" if auto else "",
                        _("Checked every minute, for all projects. Search by meaning needs it; keyword search does not.")))
     steps = [
-        _("Ollama does not respond: Open Ollama, or in a terminal: open -a Ollama."),
+        _("Ollama does not respond: in a terminal: sudo systemctl enable --now ollama.") if unit else
+        _("Ollama does not respond: Open Ollama, or in a terminal: open -a Ollama.") if sys.platform == "darwin" else
+        _("Ollama does not respond: Open Ollama, or in a terminal: ollama serve."),
         _("The model is missing: Install the model, or in a terminal: ollama pull bge-m3."),
         _("Vectors are missing or the results seem old: Update now, or in the project folder: coord/kb.sh index."),
         _("Errors, or the base seems damaged: Rebuild the base. The old one goes to the project trash; keyword search comes "
@@ -7522,8 +7534,9 @@ def reason_block(slug, who, why, resumable, token):
     return '<ul class="lignes haut">%s</ul>' % notice(why.get("kind") or "", e(why["text"]), "", action)
 
 
-def notifications(cfg, token, glob, note="", error="", push=None):
-    """Le réglage des notifications : celles du site, sur chaque appareil qui s'y abonne, et l'iMessage en second."""
+def notifications(cfg, token, glob, note="", error="", push=None, imessage=True):
+    """Le réglage des notifications : celles du site, sur chaque appareil qui s'y abonne, et l'iMessage en second
+    (imessage : faux hors Mac, où il n'est pas proposé)."""
     to, on = str(cfg.get("to") or ""), bool(cfg.get("on") and cfg.get("to"))
     push = push or {}
     devices = push.get("devices") or []
@@ -7552,29 +7565,30 @@ def notifications(cfg, token, glob, note="", error="", push=None):
     out.append('<p class="bloc-pied">%s</p></section>'
                % _("On an iPhone, you need iOS 16.4 or later and the site on the home screen. The text is sent encrypted to the "
                    "browser's notification service (Apple's for an iPhone), which cannot read it."))
-    out.append('<section class="bloc" id="imessage"><h2 class="bloc-titre">%s</h2>'
-               '<details class="avance panneau"%s><summary class="ligne va">%s<span class="ligne-titre">'
-               '%s</span>%s</summary>'
-               % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this Mac"),
-                  ic("chevron", "va-signe")))
-    out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>'
-               % _("The message goes from the Messages app on this Mac to the number or address you give here: your own."))
-    state = (_("On, sending to %s.") % e(mask_handle(to))) if on else (_("Off.") if to else _("Not set up yet."))
-    out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>' % state)
-    out.append('<form method="post" action="/notifications" style="margin-top:var(--e5)"><input type="hidden" name="token" value="%s">'
-               '<div class="pile"><label for="n-to">%s</label>'
-               '<input class="saisie" id="n-to" name="destinataire" value="%s" autocomplete="off" autocapitalize="off" '
-               'spellcheck="false" placeholder="+33 6 12 34 56 78"></div>'
-               '<button class="bouton plein bouton-principal" type="submit" name="action" value="enregistrer" '
-               'style="margin-top:var(--e4)">%s</button></form>'
-               % (e(token), _("Your number (with the country code) or your iMessage address"), e(to),
-                  _("Save") if on else _("Turn on")))
-    if on:
-        out.append('<div class="rangee" style="margin-top:var(--e4)">%s</div>'
-                   % post_button("/notifications", _("Turn off iMessage"), token, (("action", "desactiver"),), "lien-discret"))  # i18n-ok : valeur de formulaire
-    out.append('<p class="pied" style="padding-left:0;margin-top:var(--e4)">%s</p></details></section>'
-               % _("The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, "
-                   "once. Messages must be signed in to iMessage on this Mac."))
+    if imessage:
+        out.append('<section class="bloc" id="imessage"><h2 class="bloc-titre">%s</h2>'
+                   '<details class="avance panneau"%s><summary class="ligne va">%s<span class="ligne-titre">'
+                   '%s</span>%s</summary>'
+                   % (_("Another way"), " open" if on else "", ic("envoi", "c-calme"), _("An iMessage sent by this Mac"),
+                      ic("chevron", "va-signe")))
+        out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>'
+                   % _("The message goes from the Messages app on this Mac to the number or address you give here: your own."))
+        state = (_("On, sending to %s.") % e(mask_handle(to))) if on else (_("Off.") if to else _("Not set up yet."))
+        out.append('<p class="vide" style="margin-top:var(--e3)">%s</p>' % state)
+        out.append('<form method="post" action="/notifications" style="margin-top:var(--e5)"><input type="hidden" name="token" value="%s">'
+                   '<div class="pile"><label for="n-to">%s</label>'
+                   '<input class="saisie" id="n-to" name="destinataire" value="%s" autocomplete="off" autocapitalize="off" '
+                   'spellcheck="false" placeholder="+33 6 12 34 56 78"></div>'
+                   '<button class="bouton plein bouton-principal" type="submit" name="action" value="enregistrer" '
+                   'style="margin-top:var(--e4)">%s</button></form>'
+                   % (e(token), _("Your number (with the country code) or your iMessage address"), e(to),
+                      _("Save") if on else _("Turn on")))
+        if on:
+            out.append('<div class="rangee" style="margin-top:var(--e4)">%s</div>'
+                       % post_button("/notifications", _("Turn off iMessage"), token, (("action", "desactiver"),), "lien-discret"))  # i18n-ok : valeur de formulaire
+        out.append('<p class="pied" style="padding-left:0;margin-top:var(--e4)">%s</p></details></section>'
+                   % _("The first time, macOS asks on the Mac's screen to allow control of Messages: you have to accept it there, "
+                       "once. Messages must be signed in to iMessage on this Mac."))
     return page(_("Notifications"), "\n".join(out), glob, script=True)
 
 

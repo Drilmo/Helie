@@ -2694,7 +2694,7 @@ def list_dir(path, zone=""):
     try:
         with os.scandir(path) as it:
             for entry in it:
-                if hidden_here(zone, entry.name):
+                if hidden_here(zone, entry.name) or not memfile.utf8_name(entry.name):
                     continue
                 try:
                     st = entry.stat()
@@ -2741,10 +2741,10 @@ def outputs_info(base, keep=OUTPUTS_RECENT, seconds=OUTPUTS_SECONDS):
     Tous les fichiers sont comptés, quel que soit leur nombre ; seule la liste montrée est bornée."""
     recent, files, dirs, size, end = [], 0, 0, 0, time.time() + seconds
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and memfile.utf8_name(d)]
         dirs += len(dirnames)
         for fn in filenames:
-            if fn.startswith("."):
+            if fn.startswith(".") or not memfile.utf8_name(fn):
                 continue
             full = os.path.join(dirpath, fn)
             try:
@@ -2964,6 +2964,7 @@ KB_HEALTH_TTL = 300    # l'état lu par « kb health » vaut ce temps-là (il es
 OLLAMA_RETRY = 600     # Ollama est rouvert au plus une fois par ce délai
 OLLAMA_APP = "/Applications/Ollama.app"
 RAG_SETTINGS = os.path.join(FRONT, "rag.json")
+OLLAMA_ENABLE = "sudo systemctl enable --now ollama"  # à taper par toi : le front n'a pas ce droit
 _KB = {}               # dossier de coordination -> {"t": instant de la lecture, "health": état}
 _KB_RUN = {}           # dossier de coordination -> instant du dernier lancement d'une mise à jour
 _OLLAMA = {"started": 0.0, "pull": None}
@@ -2991,8 +2992,22 @@ def ollama_installed():
     return os.path.isdir(OLLAMA_APP) or bool(ollama_bin())
 
 
+def ollama_unit():
+    """Sous Linux, l'installateur d'Ollama crée un service système, avec son utilisateur et ses modèles : un
+    « ollama serve » lancé ici n'aurait pas les modèles et prendrait le port du service. Vrai si ce service existe."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return subprocess.run(["systemctl", "cat", "ollama.service"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def ollama_start():
-    """Ouvre Ollama sans fenêtre : l'application si elle est là, sinon « ollama serve ». Vrai si c'est lancé."""
+    """Ouvre Ollama sans fenêtre : l'application si elle est là, sinon « ollama serve ». Vrai si c'est lancé. Rien
+    quand Ollama est un service du système."""
+    if ollama_unit():
+        return False
     _OLLAMA["started"] = time.time()
     try:
         if os.path.isdir(OLLAMA_APP):
@@ -3105,7 +3120,7 @@ def kb_tend(root, coord, now=None):
     if h.get("error"):
         return "error"
     if (not h.get("semantic_off") and not h.get("ollama") and rag_settings()["auto_ollama"] and ollama_installed()
-            and now - _OLLAMA["started"] >= OLLAMA_RETRY):
+            and now - _OLLAMA["started"] >= OLLAMA_RETRY and not ollama_unit()):
         ollama_start()
         with _KB_LOCK:
             _KB.pop(coord, None)  # à relire au prochain passage, Ollama ouvert
@@ -3141,9 +3156,9 @@ def kb_worker():
         time.sleep(60)
 
 
-def rag_state(h, progress=None, installed=True, pulling="", auto=True):
+def rag_state(h, progress=None, installed=True, pulling="", auto=True, unit=False):
     """Ce que la page dit de la recherche : {kind, title, text, actions, pct}. kind : ok, watch, bad, run ou none ;
-    actions : ollama, modele, maj, reconstruire."""
+    actions : ollama, modele, maj, reconstruire. unit : Ollama est un service du système, command dit comment le lancer."""
     progress = progress or {}
     if not h:
         return {"kind": "none", "title": _("Search state not read yet"), "actions": ["verifier"], "pct": None,
@@ -3164,6 +3179,10 @@ def rag_state(h, progress=None, installed=True, pulling="", auto=True):
         return {"kind": "watch", "title": _("Search by keywords only"), "actions": [], "pct": None,
                 "text": _("Search by meaning is turned off for this project (kb/embed-model file).")}
     if not h.get("ollama"):
+        if unit:
+            return {"kind": "watch", "title": _("Search by keywords only: Ollama is stopped"), "actions": [], "pct": pct,
+                    "text": _("Ollama is a service of this system: start it in a terminal with the command below."),
+                    "command": OLLAMA_ENABLE}
         if not installed:
             text = _("Ollama is not installed: install it from ollama.com, then the model with: ollama pull bge-m3.")
         elif auto:
@@ -3204,11 +3223,12 @@ def rag_info(root, coord):
         kb_health(root, coord)
         h = kb_cached(coord)
     progress = kb_progress(coord)
-    state = rag_state(h, progress, ollama_installed(), ollama_pulling(), rag_settings()["auto_ollama"])
+    unit = ollama_unit()
+    state = rag_state(h, progress, ollama_installed(), ollama_pulling(), rag_settings()["auto_ollama"], unit)
     if progress.get("error") and not progress.get("running") and state["kind"] != "bad":
         state["last_error"] = progress["error"]
     return {"health": h, "progress": progress, "state": state, "auto": rag_settings()["auto_ollama"],
-            "installed": ollama_installed()}
+            "installed": ollama_installed(), "unit": unit}
 
 
 # ---------------------------------------------------------------------------
@@ -3275,7 +3295,7 @@ def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
         top = rel_dir.split(os.sep)[0] if rel_dir else ""
         keep = []
         for d in sorted(dirnames):
-            if d.startswith(".") or os.path.islink(os.path.join(dirpath, d)):
+            if d.startswith(".") or not memfile.utf8_name(d) or os.path.islink(os.path.join(dirpath, d)):
                 continue
             if not rel_dir and d in busy:
                 kept.add(d)
@@ -3293,7 +3313,7 @@ def tri_scan(coord, busy=(), now=None, seconds=TRI_SECONDS):
         in_bulk = sum(1 for fn in filenames if os.path.splitext(fn)[1].lower() in TRI_DATA_EXT) >= TRI_BULK
         for fn in filenames:
             full = os.path.join(dirpath, fn)
-            if fn.startswith(".") or os.path.islink(full):
+            if fn.startswith(".") or not memfile.utf8_name(fn) or os.path.islink(full):
                 continue
             try:
                 st = os.stat(full)
@@ -3912,7 +3932,7 @@ def scan_folder(path, templates=None):
         rel_root = "" if rel_root == "." else rel_root.replace(os.sep, "/")
         keep = []
         for d in sorted(dirs):
-            if d == ".git":
+            if d == ".git" or not memfile.utf8_name(d):
                 continue
             if d in GENERATED_DIRS:
                 res["generated"].append((rel_root + "/" + d) if rel_root else d)
@@ -3924,7 +3944,7 @@ def scan_folder(path, templates=None):
             if seen > SCAN_MAX or time.time() > deadline:
                 res["partial"] = True
                 break
-            if f == ".DS_Store":
+            if f == ".DS_Store" or not memfile.utf8_name(f):
                 continue
             rel = (rel_root + "/" + f) if rel_root else f
             try:
@@ -5032,12 +5052,14 @@ MESSAGE_SCRIPT = ["osascript", "-e", "on run argv", "-e", 'tell application "Mes
                   "-e", "set acct to 1st account whose service type = iMessage",
                   "-e", "send (item 2 of argv) to participant (item 1 of argv) of acct",
                   "-e", "end tell", "-e", "end run"]
+IMESSAGE = sys.platform == "darwin"  # l'app Messages n'existe que sur Mac
 _NOTIFY_FAIL = {"t": 0.0}
 _NOTIFY_NOTE = {"t": 0.0, "note": "", "error": ""}  # ce que la dernière action de la page des notifications a donné
 
 
 def notify_config():
-    cfg = read_json(NOTIFY)
+    """Le réglage de l'iMessage. Hors Mac, un destinataire enregistré ne fait rien."""
+    cfg = read_json(NOTIFY) if IMESSAGE else None
     return cfg if isinstance(cfg, dict) else {}
 
 
@@ -5476,6 +5498,9 @@ class TrustFlow:
     """
 
     YES, NO = "Yes, I trust this folder", "No, exit"
+    WELCOME = ("Welcome to Claude Code", "Let's get started", "Let’s get started")  # les écrans du tout premier lancement
+    NEVER_OPENED = N_("Claude Code has never been opened on this computer. Open claude once in a terminal, choose the theme "
+                      "and sign in, then come back here.")
 
     def __init__(self, folder):
         self.folder = folder
@@ -5483,6 +5508,9 @@ class TrustFlow:
         self.message = ""
         self.screen = Screen()
         self.started = time.time()
+        # Lu avant le lancement : claude écrit ce fichier dès qu'il s'ouvre. Absent ou illisible, on ne conclut rien.
+        config = claude_config()
+        self.new_user = isinstance(config, dict) and not config.get("hasCompletedOnboarding")
         self._lock = threading.Lock()
         env = tool_env()
         env["TERM"] = "xterm-256color"
@@ -5507,11 +5535,16 @@ class TrustFlow:
         text = "\n".join(self.lines())
         return self.YES in text and self.NO in text
 
+    def welcome(self):
+        """Claude Code en est-il à son accueil du premier lancement (thème, connexion) ?"""
+        text = "\n".join(self.lines())
+        return any(w in text for w in self.WELCOME)
+
     def opened(self):
         """Claude Code est-il ouvert sur son écran habituel (sa bannière et sa ligne de saisie), sans dialogue ?"""
         lines = self.lines()
         text = "\n".join(lines).lower()
-        if self.asking() or "trust" in text or "to confirm" in text or "esc to cancel" in text:
+        if self.asking() or self.welcome() or "trust" in text or "to confirm" in text or "esc to cancel" in text:
             return False
         if any(re.match(r"\s*(?:❯\s*)?\d+\.\s", ln) for ln in lines):  # des choix numérotés : c'est une question
             return False
@@ -5555,17 +5588,23 @@ class TrustFlow:
             if self.state == "starting":
                 if self.asking():
                     self.state = "asking"
+                elif self.welcome():
+                    self.state, self.message = "failed", _(self.NEVER_OPENED)  # i18n-ok : NEVER_OPENED vient de N_()
+                    self._kill()
                 elif self.opened():
                     # Ouvert sans question : Claude Code tient déjà ce dossier pour approuvé. On laisse trois secondes
                     # à un dialogue tardif, puis on referme sans avoir rien envoyé (aucun token).
                     self._open_since = getattr(self, "_open_since", None) or time.time()
                     if time.time() - self._open_since > 3:
                         why = trust_source(self.folder)
-                        if not why:
-                            note_opened(self.folder)
-                        self.state = "done"
-                        self.message = (_("Claude Code asks nothing for this folder: it already considers it approved, along with its parent folder. Nothing to confirm here.")
-                                        if why == "parent" else _("Claude Code asks nothing for this folder: it already considers it approved. Nothing to confirm here."))
+                        if not why and self.new_user:
+                            self.state, self.message = "failed", _(self.NEVER_OPENED)  # i18n-ok : NEVER_OPENED vient de N_()
+                        else:
+                            if not why:
+                                note_opened(self.folder)
+                            self.state = "done"
+                            self.message = (_("Claude Code asks nothing for this folder: it already considers it approved, along with its parent folder. Nothing to confirm here.")
+                                            if why == "parent" else _("Claude Code asks nothing for this folder: it already considers it approved. Nothing to confirm here."))
                         self._kill()
                 elif time.time() - self.started > 25:
                     # Pas de dialogue : le dossier est déjà approuvé, ou Claude Code affiche autre chose.
@@ -5573,7 +5612,8 @@ class TrustFlow:
                         self.state, self.message = "done", _("This folder was already approved.")
                     else:
                         self.state = "failed"
-                        self.message = _("Claude Code did not show the expected dialog. Nothing was confirmed: open claude once in this folder, on the Mac.")
+                        self.message = (_(self.NEVER_OPENED) if self.new_user else  # i18n-ok : NEVER_OPENED vient de N_()
+                                        _("Claude Code did not show the expected dialog. Nothing was confirmed: open claude once in this folder, on the Mac."))
                     self._kill()
             elif self.state == "asking" and time.time() - self.started > 900:
                 self.cancel()
@@ -5689,7 +5729,7 @@ def sub_dirs(path):
     try:
         with os.scandir(path) as it:
             for entry in it:
-                if entry.name.startswith(".") or entry.name in SKIP_DIRS:
+                if entry.name.startswith(".") or entry.name in SKIP_DIRS or not memfile.utf8_name(entry.name):
                     continue
                 try:
                     if entry.is_dir(follow_symlinks=False):
@@ -5722,14 +5762,20 @@ def holds_repos(path, deadline):
     return False
 
 
-# macOS protège ces dossiers : on n'y regarde jamais sans que tu y entres toi-même.
-PROTECTED = {os.path.join(HOME, n) for n in ("Desktop", "Documents", "Downloads")}
+# macOS protège ces dossiers : on n'y regarde jamais sans que tu y entres toi-même. Ailleurs, ce sont des dossiers comme
+# les autres.
+PROTECTED = {os.path.join(HOME, n) for n in ("Desktop", "Documents", "Downloads")} if sys.platform == "darwin" else set()
+
+
+def claude_config():
+    """Le fichier de configuration de Claude Code (lecture seule) ; None s'il est absent ou illisible."""
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    return read_json(os.path.join(cfg, ".claude.json") if cfg else os.path.join(os.path.expanduser("~"), ".claude.json"))
 
 
 def trusted_folders():
     """Dossiers déjà approuvés dans Claude Code (lecture seule)."""
-    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
-    data = read_json(os.path.join(cfg, ".claude.json") if cfg else os.path.join(os.path.expanduser("~"), ".claude.json")) or {}
+    data = claude_config() or {}
     return {k for k, v in (data.get("projects") or {}).items() if isinstance(v, dict) and v.get("hasTrustDialogAccepted")}
 
 
@@ -5859,6 +5905,11 @@ def run_script(cmd, cwd, extra_env=None, timeout=300):
         return 127, str(exc)
 
 
+def is_root():
+    """Claude Code refuse le mode sans garde-fous au compte root."""
+    return os.geteuid() == 0
+
+
 def install_project(path, name, tests, settings):
     """Installe (ou met à jour) un projet dans ce dossier. Renvoie (réussi, lignes à montrer)."""
     if not os.path.isfile(INSTALLER):
@@ -5872,6 +5923,11 @@ def install_project(path, name, tests, settings):
            "ULTRACODE": "on" if settings["ultracode"] else "off", "MAX_CHILDREN": str(settings["max_children"]),
            "AUTO_MERGE": "on" if settings.get("auto_merge") else "off",
            "MERGE_METHOD": settings.get("merge_method") if settings.get("merge_method") in MERGE_METHODS else "squash"}
+    # L'installeur garde le mode d'un projet déjà installé (et reprend PERMISSION_MODE de l'environnement) : sous root,
+    # ses sessions « sans garde-fous » ne démarreraient pas.
+    if is_root() and "bypassPermissions" in (os.environ.get("PERMISSION_MODE"), project_mode(path)):
+        return False, [_(ui.ROOT_NO_BYPASS),  # i18n-ok : ROOT_NO_BYPASS vient de N_()
+                       _("Set CHILD_PERMISSION_MODE and COORD_PERMISSION_MODE to auto in coord/config.env, then install again.")]
     if tests:
         env["ALLOW_CMDS"] = tests
     rc, out = run_script(["bash", INSTALLER, "--user"], path, env)
@@ -6170,6 +6226,7 @@ def connectors_view(root):
 ATTACH_MAX = 10       # pièces par message
 IMAGE_SIDE = 1568     # plus grand côté gardé pour une photo : au-delà, Claude la réduit de toute façon avant de la lire
 ATTACH_HEAD = ui.ATTACH_HEAD
+SIPS = "/usr/bin/sips"  # l'outil d'images de macOS
 
 
 def keep_attachments(coord, who, files):
@@ -6191,7 +6248,12 @@ def keep_attachments(coord, who, files):
             target = os.path.join(folder, "%s-%d-%s" % (stamp, n, name))
         with open(target, "wb") as f:
             f.write(data)
-        kept.append(tidy_image(target))
+        ready = tidy_image(target)
+        if not ready:
+            os.remove(target)
+            refused.append(_("%s: this HEIC photo could not be converted on this computer: send it as a JPEG or PNG.") % name)
+            continue
+        kept.append(ready)
     try:  # les pièces de plus d'un mois partent : la session les a lues depuis longtemps
         for name in os.listdir(folder):
             old = os.path.join(folder, name)
@@ -6204,11 +6266,14 @@ def keep_attachments(coord, who, files):
 
 def tidy_image(path):
     """Une photo est ramenée à une taille que Claude lit sans la réduire lui-même, et une photo HEIC d'iPhone
-    devient un JPEG (l'outil de lecture ne connaît pas le HEIC). Renvoie le chemin à donner à la session."""
+    devient un JPEG (l'outil de lecture ne connaît pas le HEIC). Renvoie le chemin à donner à la session, ou '' pour
+    un HEIC que rien ne sait convertir ici."""
     ext = os.path.splitext(path)[1].lower()
-    sips = "/usr/bin/sips"
-    if ext not in (".jpg", ".jpeg", ".png", ".heic", ".heif") or not os.access(sips, os.X_OK):
+    sips = SIPS
+    if ext not in (".jpg", ".jpeg", ".png", ".heic", ".heif"):
         return path
+    if not os.access(sips, os.X_OK):
+        return tidy_without_sips(path, ext in (".heic", ".heif"))
     try:
         if ext in (".heic", ".heif"):
             out = os.path.splitext(path)[0] + ".jpg"
@@ -6222,6 +6287,34 @@ def tidy_image(path):
     except (OSError, subprocess.TimeoutExpired):
         pass
     return path
+
+
+def tidy_without_sips(path, heic):
+    """Le même travail sans sips, avec heif-convert ou ImageMagick s'ils sont là. Sans outil, un JPEG ou un PNG passe
+    tel quel, un HEIC est refusé ('')."""
+    search = tool_env()["PATH"]
+    magick = shutil.which("magick", path=search) or shutil.which("convert", path=search)
+    shrink = ["-auto-orient", "-resize", "%dx%d>" % (IMAGE_SIDE, IMAGE_SIDE)]
+
+    def run(cmd, out):
+        try:
+            return subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0 and os.path.isfile(out)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    if not heic:
+        if magick:
+            run([magick, path] + shrink + [path], path)
+        return path
+    out = os.path.splitext(path)[0] + ".jpg"
+    heif = shutil.which("heif-convert", path=search) or shutil.which("heif-dec", path=search)
+    if heif and run([heif, path, out], out):
+        if magick:
+            run([magick, out] + shrink + [out], out)
+    elif not (magick and run([magick, path + "[0]"] + shrink + [out], out)):
+        return ""
+    os.remove(path)
+    return out
 
 
 def with_attachments(text, paths):
@@ -7388,6 +7481,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/notifications":
             action, cfg = (form.get("action") or [""])[0], notify_config()
             note = error = ""
+            if action in ("enregistrer", "desactiver") and not IMESSAGE:  # i18n-ok : valeurs de formulaire
+                return self.refuse(_("iMessage only works on a Mac."))
             if action == "enregistrer":
                 to = (form.get("destinataire") or [""])[0].strip()
                 if not HANDLE.match(to):
@@ -7570,7 +7665,9 @@ class Handler(BaseHTTPRequestHandler):
                 action = one("action")
                 if action == "ollama":
                     note = (_("Ollama is opening. Search by meaning comes back within a minute, and the missing vectors are "
-                              "computed at the next update.") if ollama_start() else _("Ollama could not be opened: open it by hand."))
+                              "computed at the next update.") if ollama_start() else
+                            _("Ollama is a service of this system: start it in a terminal with: %s") % OLLAMA_ENABLE
+                            if ollama_unit() else _("Ollama could not be opened: open it by hand."))
                 elif action == "modele":  # i18n-ok : valeur d'action envoyée par la page
                     model = (kb_cached(coord) or {}).get("model") or "bge-m3"
                     note = (_("Downloading the model %s (about 1 GB). Search by meaning starts once it is there.") % model
@@ -7942,6 +8039,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.refuse(_("Unknown project or mode."))
             if mode == "bypassPermissions" and (form.get("confirm") or [""])[0] != "oui":
                 return self.refuse(_("This mode removes every safeguard: tick the confirmation box to turn it on."))
+            if mode == "bypassPermissions" and is_root():
+                return self.refuse(_(ui.ROOT_NO_BYPASS))  # i18n-ok : ROOT_NO_BYPASS vient de N_()
             cmd = ["bash", os.path.join(root, "coord", "set-mode.sh"), mode]
             if (form.get("working") or [""])[0] == "oui":
                 cmd.append("--relaunch-working")
@@ -8105,7 +8204,7 @@ class Handler(BaseHTTPRequestHandler):
                 said = dict(_NOTIFY_NOTE) if time.time() - _NOTIFY_NOTE["t"] < 20 else {}
                 _NOTIFY_NOTE["t"] = 0.0  # le résultat de la dernière action ne s'affiche qu'une fois
                 return self.reply(200, ui.notifications(notify_config(), TOKEN, global_info(), said.get("note", ""),
-                                                        said.get("error", ""), push_info()))
+                                                        said.get("error", ""), push_info(), IMESSAGE))
             if path == "/accounts/rename":
                 number = (query.get("n") or [""])[0]
                 target = next((a for a in accounts().get("accounts") or [] if str(a.get("number")) == number), None)
