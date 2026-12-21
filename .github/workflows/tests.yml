@@ -48,11 +48,14 @@ jobs:
         run: $PY scripts/check_package.py "dist/helie-$(cat VERSION)-py3-none-any.whl"
 
   linux:
-    runs-on: ubuntu-latest
+    name: linux (${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.14"]
+        include:
+          - { python: "3.9", os: ubuntu-24.04 }  # the latest image no longer offers 3.9
+          - { python: "3.14", os: ubuntu-latest }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
