@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- A stale pid file no longer gets an unrelated program killed, or taken for the front or the supervisor.
+- Two passes of the supervisor never run at the same time.
+- Installed files are replaced in one step, even when `/tmp` is another file system: a session never reads a script
+  that is missing or half written.
+- An automatic switch left over from a previous launch is stopped whatever its parent process is.
+- Linux, not supported yet: a frozen child is reported on time, and the front starts without curl.
+
 ## [0.2.5] - 2026-12-20
 
 ### Changed

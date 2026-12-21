@@ -46,3 +46,23 @@ jobs:
         run: pipx run build --outdir dist
       - name: Check the package
         run: $PY scripts/check_package.py "dist/helie-$(cat VERSION)-py3-none-any.whl"
+
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Set a git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - name: Check the shell syntax
+        run: for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -n "$f"; done
+      - name: Run the tests
+        run: python -m unittest discover -s tests -q

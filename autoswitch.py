@@ -359,7 +359,10 @@ class Runner:
         # Un vrai orphelin : le pid noté, une ligne de commande de `cswap auto`, et un parent qui n'est pas un `run` vivant
         # (processus 1, ou sous Linux « systemd --user »). Le cswap d'un `run` vivant (le nôtre ou celui d'une copie du
         # dossier) n'est jamais touché.
-        if not alive_with(old, "cswap", "auto --json") or alive_with(parent_of(old), "autoswitch.py run"):
+        if not alive_with(old, "cswap", "auto --json"):
+            return
+        parent = parent_of(old)
+        if parent is None or alive_with(parent, "autoswitch.py run"):  # parent illisible (ps trop lent) : dans le doute, rien
             return
         log(_("cswap auto left over from a previous launch (pid %s): stopping it") % old)
         try:
