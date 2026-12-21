@@ -581,7 +581,7 @@ def auto_other_process(st, listing=None):
     """Le pid d'un autre `cswap auto` qui tourne sur ce Mac (ni celui de `run`, ni `run` lui-même), ou None. Rendu de la
     page seulement. listing : la sortie de `ps -axo pid=,ppid=,command=` (donnée par les tests ; sinon lue ici)."""
     if listing is None:
-        rc, listing, err = acc.run(["/bin/ps", "-axo", "pid=,ppid=,command="], timeout=10)
+        rc, listing, err = acc.run([shutil.which("ps") or "/bin/ps", "-ww", "-axo", "pid=,ppid=,command="], timeout=10)
         if rc != 0:
             return None
     run_pid = st.get("pid")

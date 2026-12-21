@@ -76,6 +76,7 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.coord, "events.offset"), "w") as f:
             f.write("%d\n" % (len(rows) if seen is None else seen))
         F.relay_save(self.coord, batches if batches is not None else [])
+        F._EVENT_ROWS.clear()  # deux écritures dans le même tic d'horloge ont mêmes date et taille : cache périmé
 
     def batch(self, lo, hi, at=SENT, ended=ENDED):
         return {"from": lo, "upto": hi, "at": at, "ended": ended}
