@@ -35,8 +35,14 @@ if [ -f "$ROOT/coord/mcp.json" ]; then MCP=(--mcp-config "$ROOT/coord/mcp.json")
 # On note les réglages du lancement : le front sait ainsi si le coordinateur en cours a ceux du projet.
 note_launch() { printf '%s %s %s\n' "$MODEL" "$EFFORT" "$MODE" > "$COORD_DIR/COORDINATOR_LAUNCH"; }
 
+# Sans claude, rien ne démarrerait : le dire avant d'annoncer quoi que ce soit.
+if ! command -v claude >/dev/null 2>&1; then
+  t "The command 'claude' cannot be found: the coordinator is not started. Install Claude Code, or add its folder to your PATH (often ~/.local/bin)." >&2
+  exit 1
+fi
+
 t "Coordination folder: %s" "$COORD_DIR"
-# Le superviseur tient la vue d'ensemble à jour et garde le Mac éveillé, sans tokens.
+# Le superviseur tient la vue d'ensemble à jour et, sur macOS, garde le Mac éveillé, sans tokens.
 coord/watch.sh start || true
 
 if [ "$TERMINAL" = "1" ]; then

@@ -70,7 +70,7 @@
 #                      The project memory (<COORD_DIR>/project/) is shared by the coordinator and the children,
 #                      in the form of Claude's projects; coord/memory.sh creates and checks it.
 #   HELIE_LANG=fr|en  Helie's language: pages, messages and session instructions (default: the one already
-#                      chosen, otherwise the Mac's). It can later be changed from the front.
+#                      chosen, otherwise the system's). It can later be changed from the front.
 #   PROJECT_NAME=...   project name in the tracking pages (default: the folder name;
 #                      letters, digits, dot, dash and underscore)
 #   COORD_DIR=...      coordination folder (default: ~/.claude-coord/<project name>)
@@ -146,6 +146,36 @@ i18n_tsv
 for helie_file in "${HELIE_FILES[@]}"; do
   if [ ! -f "$SRC/$helie_file" ]; then
     t "%s is missing next to the installer, in %s. Install Helie with uv tool install helie (or pipx install helie), then run helie init in your project's folder." "$helie_file" "$SRC" >&2
+    exit 1
+  fi
+done
+
+# Les outils sans lesquels l'installation s'arrêterait en route ou se tromperait de message : vérifiés avant de
+# rien écrire.
+how_to_install() { # how_to_install <outil> : la commande qui l'installe ici, selon le gestionnaire présent
+  local tool="$1" pm managers="apt-get dnf pacman apk brew"
+  if [ "$(uname -s)" = "Darwin" ]; then managers="brew"; fi
+  if [ "$tool" = "awk" ]; then tool=gawk; fi
+  for pm in $managers; do
+    command -v "$pm" >/dev/null 2>&1 || continue
+    case "$pm" in
+      apt-get) echo "sudo apt install $tool" ;;
+      dnf) echo "sudo dnf install $tool" ;;
+      pacman) if [ "$tool" = "python3" ]; then tool=python; fi; echo "sudo pacman -S $tool" ;;
+      apk) echo "sudo apk add $tool" ;;
+      brew) if [ "$tool" = "python3" ]; then tool=python; fi; echo "brew install $tool" ;;
+    esac
+    return 0
+  done
+}
+for helie_tool in git python3 awk; do
+  if ! command -v "$helie_tool" >/dev/null 2>&1; then
+    helie_cmd="$(how_to_install "$helie_tool")"
+    if [ -n "$helie_cmd" ]; then
+      t "The command '%s' is required and cannot be found: install it (%s), then run this again." "$helie_tool" "$helie_cmd" >&2
+    else
+      t "The command '%s' is required and cannot be found: install it, then run this again." "$helie_tool" >&2
+    fi
     exit 1
   fi
 done
@@ -298,6 +328,10 @@ esac
 # choisi depuis le front ou coord/set-mode.sh ; à l'installation, seuls auto et acceptEdits se donnent.
 PERM_PREV="$(prev CHILD_PERMISSION_MODE)"
 PERM_MODE="${PERMISSION_MODE:-${PERM_PREV:-auto}}"
+if [ "$PERM_MODE" = "bypassPermissions" ] && [ "$(id -u)" = "0" ]; then
+  t "Claude Code refuses the bypassPermissions mode for root. Use Helie from an ordinary account, or choose another mode (PERMISSION_MODE=auto)." >&2
+  exit 1
+fi
 case "$PERM_MODE" in
   auto) COORD_PERM_MODE=auto ;;
   acceptEdits) COORD_PERM_MODE=default ;;
@@ -310,9 +344,13 @@ case "$MAX_CHILDREN" in
   ''|*[!0-9]*) t "MAX_CHILDREN must be a number." >&2; exit 1 ;;
 esac
 
-for tool in claude gh python3; do
+for tool in claude gh; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    t "Warning: the command '%s' cannot be found on this machine." "$tool" >&2
+    if [ "$tool" = "claude" ] && [ -x "$HOME/.local/bin/claude" ]; then
+      t "Warning: claude is installed in ~/.local/bin, which is not in your PATH. Add this line to your shell's startup file, then open a new terminal: %s" 'export PATH="$HOME/.local/bin:$PATH"' >&2
+    else
+      t "Warning: the command '%s' cannot be found on this machine." "$tool" >&2
+    fi
   fi
 done
 
@@ -328,25 +366,27 @@ fi
 mkdir -p "$AGENTS_DIR" "$WORKFLOWS_DIR" coord "$(dirname "$KB_BIN")" "$FRONT_DIR" \
   "$COORD_DIR/project" "$COORD_DIR/children/_template" \
   "$COORD_DIR/knowledge" "$COORD_DIR/outputs" "$COORD_DIR/kb" "$COORD_DIR/graph"
+# Journaux, mémoire et liste des projets ne sont pas pour les autres comptes de la machine. Seulement notre
+# dossier : pas un autre choisi avec COORD_DIR ou HELIE_DATA, ni celui qu'un lien désigne.
+if [ -d "$HOME/.claude-coord" ] && [ ! -L "$HOME/.claude-coord" ] && [ -O "$HOME/.claude-coord" ]; then
+  chmod 700 "$HOME/.claude-coord"
+fi
 
 # La langue d'Helie (fr ou en), commune à tous les projets : HELIE_LANG si tu la donnes, sinon celle déjà
-# choisie (fichier lang des données du front, que le front change aussi), sinon celle du Mac.
+# choisie (fichier lang des données du front, que le front change aussi), sinon celle du système.
 if [ -n "${HELIE_LANG:-}" ]; then
   case "$HELIE_LANG" in
     fr|en) printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang" ;;
     *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
   esac
 elif [ ! -s "$FRONT_DIR/lang" ]; then
-  case "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n"()' | cut -c1-2)" in
-    fr) echo fr ;;
-    *) echo en ;;
-  esac > "$FRONT_DIR/lang"
+  helie_system_lang > "$FRONT_DIR/lang"
 fi
 HELIE_LANG="$(head -n 1 "$FRONT_DIR/lang")"
 # Pas exportée : le fichier lang suffit à ce que l'installeur lance, et le front, le superviseur et les sessions
 # lancés d'ici le relisent quand le front change de langue (une variable héritée resterait figée).
 export -n HELIE_LANG ORBITE_LANG  # ORBITE_LANG : l'ancien nom d'Helie, pas exporté non plus
-# La langue choisie ici (variable, fichier lang ou Mac) est celle de t pour la suite.
+# La langue choisie ici (variable, fichier lang ou système) est celle de t pour la suite.
 if [ "$I18N_LANG" != "$HELIE_LANG" ]; then I18N_LANG="$HELIE_LANG"; i18n_tsv; fi
 
 render() { # remplace les réglages du profil dans le texte lu sur stdin
@@ -1072,6 +1112,9 @@ fi
 # --------------------------------------------------------------------------
 # Suite
 # --------------------------------------------------------------------------
+# Le système sait-il relancer le superviseur et le front à la connexion, et retenir la mise en veille ? Seul
+# launchd aujourd'hui : c'est ici que les services systemd s'ajouteront.
+starts_by_itself() { [ "$(uname -s)" = "Darwin" ]; }
 NEW_FILES="$(find "$AGENTS_DIR" "$WORKFLOWS_DIR" coord -maxdepth 1 -name '*.new' 2>/dev/null | sort || true)"
 if [ -n "$NEW_FILES" ]; then
   echo
@@ -1151,7 +1194,7 @@ t "- PR merging: AUTO_MERGE='%s'. When on, the supervisor merges the PR of a fin
 t "  its CI is green (method %s). Can be set from the front, project page, “Settings”." "$MERGE_METHOD"
 t "- When a PR is merged, the supervisor deletes the child's session and working folder"
 t "  (AUTO_CLEAN='%s' in coord/config.env). By hand: coord/clean-children.sh [name]." "$AUTO_CLEAN"
-t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"
+if starts_by_itself; then t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"; fi
 if [ "$FRONT_ON" = "on" ]; then
   t "- The front also lets you add a project and start its coordinator, without going through the terminal."
   t "- Switching account: the front lists your accounts and offers the switch (it relaunches the children on the new"
@@ -1159,7 +1202,9 @@ if [ "$FRONT_ON" = "on" ]; then
   t "  then add your accounts from the front (“Add an account”): you sign in yourself on Claude's page"
   t "  and paste the code. The weekly limit shown is that of the active account, and each account has its own."
 fi
-if [ "$AUTOSTART_ON" = "on" ]; then
+if ! starts_by_itself; then
+  t "- After a restart of this computer, start the front and the supervisor again: coord/start-coordinator.sh (then coord/resume-child.sh --all)."
+elif [ "$AUTOSTART_ON" = "on" ]; then
   t "- Once started, the supervisor and the front restart by themselves when you log in after a"
   t "  Mac restart. The coordinator and the children, however, do not restart by themselves: run"
   t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."

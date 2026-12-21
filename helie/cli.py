@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -84,7 +85,8 @@ def channel():
 
 def find_tool(name):
     """A command, looked up in PATH and in the usual folders: the front runs this with a short PATH."""
-    extra = [os.path.join(HOME, ".local", "bin"), os.path.join(HOME, ".cargo", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    extra = [os.path.join(HOME, ".local", "bin"), os.path.join(HOME, ".cargo", "bin"), "/opt/homebrew/bin", "/usr/local/bin",
+             "/home/linuxbrew/.linuxbrew/bin"]
     return shutil.which(name, path=os.pathsep.join([os.environ.get("PATH", "")] + extra))
 
 
@@ -242,15 +244,16 @@ def run_installer(folder, user, quiet=False, env=None):
     return subprocess.run(cmd, cwd=folder, env=env)
 
 
-def macos_only():
-    if sys.platform == "darwin":
+def supported_system():
+    """macOS, et Linux en bêta ; Windows passe par WSL, qui est un Linux."""
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
         return True
-    print(_("Helie runs on macOS for now. Linux is planned: https://github.com/Drilmo/Helie/issues/5"), file=sys.stderr)
+    print(_("Helie runs on macOS and on Linux (beta), not on this system. On Windows, use WSL."), file=sys.stderr)
     return False
 
 
 def cmd_init(args):
-    if not macos_only():
+    if not supported_system():
         return 2
     r = run_installer(os.getcwd(), args.user)
     if r.returncode == 0:
@@ -297,13 +300,16 @@ def cmd_upgrade(args):
         return 2
     cmd = upgrade_command(how)
     if not cmd:
-        print(_("The command that installed Helie (%s) cannot be found on this Mac.") % how, file=sys.stderr)
+        print(_("The command that installed Helie (%s) cannot be found on this computer.") % how, file=sys.stderr)
         return 1
     before = version()
     print(_("Helie %s: looking for a new version…") % before, flush=True)
     r = subprocess.run(cmd)
     if r.returncode != 0:
         print(_("The upgrade failed (%s): Helie stays in version %s.") % (" ".join(cmd), before), file=sys.stderr)
+        if how == "pip" and sys.platform.startswith("linux"):  # PEP 668 : pip refuse le Python de la distribution
+            print(_("If pip refuses to install here, move to uv or pipx: %s, then %s.")
+                  % ("pip uninstall --break-system-packages helie", "uv tool install helie"), file=sys.stderr)
         return r.returncode
     try:
         out = subprocess.run(cli_command() + ["--version"], capture_output=True, text=True).stdout
@@ -328,7 +334,7 @@ def cmd_upgrade(args):
 
 def cmd_refresh(args):
     """Installs Helie again in every project the front knows: their scripts, and the front's own programs."""
-    if not macos_only():
+    if not supported_system():
         return 2
     projects = registered_projects()
     deadline = time.time() + QUIET_WAIT
@@ -386,17 +392,43 @@ def front_port():
     return port
 
 
+def open_url(url):
+    """Ouvre l'adresse dans le navigateur ; sans écran ou sans programme pour le faire, l'affiche."""
+    tool = None
+    if sys.platform == "darwin":
+        tool = find_tool("open")
+    elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        tool = find_tool("xdg-open")
+    code = subprocess.run([tool, url]).returncode if tool else None
+    if sys.platform == "darwin" and tool:
+        return code
+    if code != 0:
+        print(url)
+    return 0
+
+
+def tunnel_hint(port):
+    """Par SSH, 127.0.0.1 désigne la machine distante : la commande qui ouvre le front depuis l'autre ordinateur."""
+    seen = os.environ.get("SSH_CONNECTION", "").split()  # client, son port, serveur, son port
+    if not seen:
+        return
+    host = seen[2] if len(seen) > 2 else socket.gethostname()
+    user = os.environ.get("USER") or os.environ.get("LOGNAME")
+    print(_("You are connected over SSH. On your other computer, run %s, then open %s there.")
+          % ("ssh -L %s:127.0.0.1:%s %s" % (port, port, "%s@%s" % (user, host) if user else host),
+             "http://127.0.0.1:%s/" % port))
+
+
 def cmd_front(args):
     script = os.path.join(bin_dir(), "front.sh")
     if not os.path.isfile(script):
         print(_("The front isn't installed yet: run helie init in a project's folder."), file=sys.stderr)
         return 1
     if args.action == "open":
-        url = "http://127.0.0.1:%s/" % front_port()
-        if sys.platform == "darwin" and find_tool("open"):
-            return subprocess.run([find_tool("open"), url]).returncode
-        print(url)
-        return 0
+        port = front_port()
+        code = open_url("http://127.0.0.1:%s/" % port)
+        tunnel_hint(port)
+        return code
     return subprocess.run(["bash", script, args.action]).returncode
 
 

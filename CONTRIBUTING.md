@@ -5,8 +5,9 @@ pull request.
 
 ## Scope
 
-Helie runs on macOS only today: automatic start goes through launchd, and dictation uses a Mac tool. Support for
-Linux would be welcome. Help wanted: if you want to try, open an issue first so that we can agree on the approach.
+Helie runs on macOS, and on Linux in beta. Automatic start goes through launchd and dictation uses a Mac tool, so
+both are macOS only for now. For a larger change to the Linux support, open an issue first so that we can agree on
+the approach.
 
 ## Requirements
 
@@ -87,7 +88,11 @@ for f in install-coordinator.sh front.sh i18n.sh templates/coord/*.sh; do bash -
 The last one catches shell syntax errors in the installer and in the scripts. `bash -n` checks only the first file
 it is given, hence the loop.
 
-Test on Python 3.9, the one that ships with macOS, and on a recent Python too when you can. CI runs both. CI also
+Test on Python 3.9, the one that ships with macOS, and on a recent Python too when you can. CI runs both.
+
+Linux is tested too: the shell scripts must work with the bash 3.2 and the BSD tools of macOS and with the GNU tools
+of Linux. If you change a script or call a system command, run the tests on both when you can (a container is enough
+for Linux). CI also
 builds the package and checks it (`scripts/check_package.py`): every file the installer reads must be in it.
 
 ## The package and releases
@@ -123,7 +128,7 @@ Installed Helies see the new version within a day, in the front and with `helie 
 ## Testing the installer safely
 
 Never run the installer against your real home folder. It writes in `~/.claude`, `~/.claude-coord` and
-`~/Library/LaunchAgents`.
+`~/Library/LaunchAgents` (macOS).
 
 Use a throwaway `HOME` and keep everything else off or away from your real setup:
 

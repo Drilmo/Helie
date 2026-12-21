@@ -9,7 +9,7 @@
 [![tests](https://github.com/Drilmo/Helie/actions/workflows/tests.yml/badge.svg)](https://github.com/Drilmo/Helie/actions/workflows/tests.yml)
 [![version](https://img.shields.io/github/v/release/Drilmo/Helie)](https://github.com/Drilmo/Helie/releases)
 [![licence : AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
-![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![macOS et Linux (bêta)](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20(beta)-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
 [Démarrage rapide](#démarrage-rapide) · [Fonctionnement](#fonctionnement) · [FAQ](#faq) · [Contribuer](CONTRIBUTING.md) · [English](README.md)
@@ -26,7 +26,7 @@ les branches et les demandes d'autorisation, et on ne sait plus quelle session n
 Helie donne à chaque projet une session **coordinateur** qui découpe le travail et lance des sessions **enfants**
 en arrière-plan. Chaque enfant travaille dans son propre worktree, sur sa propre branche, et ouvre sa pull request.
 Un **superviseur**, qui ne consomme aucun token, les fait avancer et, si tu l'y autorises, fusionne leurs pull
-requests. Une **page web locale** montre tout et permet de répondre aux sessions depuis le Mac, ou depuis ton
+requests. Une **page web locale** montre tout et permet de répondre aux sessions depuis ton ordinateur, ou depuis ton
 téléphone grâce à Tailscale.
 
 ## Démarrage rapide
@@ -48,10 +48,10 @@ Puis lance le coordinateur et ouvre le front :
 
 ```sh
 coord/start-coordinator.sh        # le coordinateur, et le superviseur avec lui
-open http://127.0.0.1:8765        # le front ; depuis ton téléphone, par Tailscale : coord/front.sh url
+helie front open                  # le front ; depuis ton téléphone, par Tailscale : coord/front.sh url
 ```
 
-Il faut macOS, un [Claude Code](https://docs.claude.com/en/docs/claude-code) récent connecté à ton compte, git, la
+Il faut macOS ou Linux (en [bêta](#linux-bêta)), un [Claude Code](https://docs.claude.com/en/docs/claude-code) récent connecté à ton compte, git, la
 [GitHub CLI](https://cli.github.com/) et Python 3.9 ou plus récent (celui de macOS suffit). Voir
 [Prérequis](#prérequis).
 
@@ -82,7 +82,7 @@ superviseur les fusionner : voir [Fusion des pull requests](#fusion-des-pull-req
   t'attend, fusionne les PR terminées si tu l'y autorises, et nettoie derrière les tâches terminées.
 - **Le front.** Ce qui t'attend, tes projets, le fil de chaque session. Répondre et accorder les autorisations,
   régler le modèle, l'effort et le parallélisme. Notifications sur le téléphone, tâches planifiées, et dictée
-  transcrite sur le Mac.
+  transcrite sur le Mac (macOS seulement).
 - **Des statistiques.** Tokens, CI, délais de fusion, lignes de code, langages, contributeurs, et la consommation
   de tes comptes Claude, avec bascule automatique quand l'un approche sa limite.
 - **Une mémoire de projet et une base de connaissances locale.** Communes au coordinateur et aux enfants. La
@@ -102,7 +102,7 @@ superviseur les fusionner : voir [Fusion des pull requests](#fusion-des-pull-req
 
 ```mermaid
 flowchart TB
-    toi(["Toi, sur le Mac ou le téléphone"]) <--> front["Front<br>page web locale"]
+    toi(["Toi, sur l'ordinateur ou le téléphone"]) <--> front["Front<br>page web locale"]
     front <--> coord["Coordinateur<br>session Claude Code"]
     coord -->|lance| enfants
     subgraph enfants ["Enfants, chacun dans son worktree et sa branche"]
@@ -115,7 +115,7 @@ flowchart TB
     sup -.->|relance, fusionne, nettoie| enfants
 ```
 
-Tout tourne sur ton Mac. Les sessions sont des sessions Claude Code ordinaires (`claude --bg`), lancées avec les
+Tout tourne sur ton ordinateur. Les sessions sont des sessions Claude Code ordinaires (`claude --bg`), lancées avec les
 agents et le workflow que l'installeur écrit. La coordination (plan, tâches, mémoire, connaissances, journal) vit
 dans `~/.claude-coord/<projet>/`. Le front est un petit serveur Python sans dépendance, qui écoute sur `127.0.0.1`
 et n'est publié que sur ton réseau Tailscale.
@@ -143,7 +143,7 @@ Claude Code refuse de lui-même s'il reste du travail non committé ou non pouss
 
 ## Prérequis
 
-- **macOS.** Helie est conçu et testé sur macOS : le démarrage automatique passe par launchd.
+- **macOS**, où Helie est conçu et testé, ou **Linux**, en bêta : voir [Linux](#linux-bêta).
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code)**, récent (sessions en arrière-plan `claude --bg`),
   connecté à ton compte.
 - **git**, et **Python 3.9 ou plus récent** : celui de macOS suffit.
@@ -159,6 +159,29 @@ Facultatifs :
 | [Ollama](https://ollama.com/) avec `bge-m3` | la recherche par le sens dans la base de connaissances |
 | [claude-swap](https://pypi.org/project/claude-swap/) (`uv tool install claude-swap`) | plusieurs comptes Claude, et la bascule entre eux |
 | [MacParakeet](https://github.com/moona3k/macparakeet) (`macparakeet-cli`) et `ffmpeg` | la dictée, transcrite sur le Mac |
+
+### Linux (bêta)
+
+La prise en charge de Linux est récente : attends-toi à des défauts, et signale-les.
+
+- Installe git, Python 3.9 ou plus récent et curl avec le gestionnaire de paquets de ta distribution.
+- Installe Claude Code avec son [installeur officiel](https://docs.claude.com/en/docs/claude-code/setup), puis ouvre
+  `claude` une fois et connecte-toi.
+- Installe `gh` depuis <https://cli.github.com>, pas depuis Ubuntu ou Debian : GitHub déclare leurs versions 2.45 et
+  2.46 cassées.
+- Installe Helie avec `uv tool install helie` ou `pipx install helie`, jamais avec `pip` sur un Ubuntu ou un Debian
+  récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, ouvre un nouveau terminal, ou lance
+  `uv tool update-shell`.
+- Absents sous Linux : la dictée et les notifications iMessage. Pas encore là : le redémarrage automatique et le
+  blocage de la mise en veille. Après un redémarrage de l'ordinateur, relance donc le front et le superviseur
+  (`coord/start-coordinator.sh`), et empêche toi-même la mise en veille.
+- Si tes sessions s'arrêtent quand tu te déconnectes, `loginctl enable-linger "$USER"` (avec `sudo` en cas de
+  refus) : systemd garde alors les processus de ton compte après la déconnexion.
+- Sur une machine jointe par SSH, le front n'écoute que sur cette machine : ouvre un tunnel depuis ton ordinateur
+  avec `ssh -L 8765:127.0.0.1:8765 utilisateur@machine`, puis ouvre <http://127.0.0.1:8765> (`helie front open`
+  affiche la commande).
+- Pour publier le front sur Tailscale, autorise ton compte une fois : `sudo tailscale set --operator=$USER`.
+- Sous WSL, garde une fenêtre WSL ouverte : Microsoft indique que les services ne maintiennent pas WSL en vie.
 
 ## Installation
 
@@ -189,7 +212,7 @@ tu compares. Une fois le front lancé, tu peux aussi y ajouter tes projets.
 4. ouvrir `claude` une fois dans chaque dépôt et accepter l'invite de confiance ;
 5. lancer le coordinateur : `coord/start-coordinator.sh`.
 
-Ouvre ensuite le front : <http://127.0.0.1:8765> sur le Mac, ou l'adresse que donne `coord/front.sh url`.
+Ouvre ensuite le front : <http://127.0.0.1:8765> sur cet ordinateur, ou l'adresse que donne `coord/front.sh url`.
 
 ### Version et mises à jour
 
@@ -226,8 +249,8 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `AUTO_MERGE` | `off` | `on` : le superviseur fusionne une PR terminée dont la CI est verte, ou qui n'a pas de CI ([détails](#fusion-des-pull-requests)) |
 | `MERGE_METHOD` | `squash` | `squash`, `merge` ou `rebase` |
 | `FRONT` | `on` | le front commun à tous tes projets |
-| `AUTOSTART` | `on` | le superviseur et le front repartent seuls à l'ouverture de ta session |
-| `HELIE_LANG` | la langue déjà choisie, sinon celle du Mac | `fr` ou `en` ; le réglage « Langue » du front prend ensuite le relais |
+| `AUTOSTART` | `on` | macOS : le superviseur et le front repartent seuls à l'ouverture de ta session |
+| `HELIE_LANG` | la langue déjà choisie, sinon celle du système | `fr` ou `en` ; le réglage « Langue » du front prend ensuite le relais |
 
 ### Ce que l'installation écrit sur ta machine
 
@@ -238,11 +261,11 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `~/.claude-coord/<projet>/` | la coordination : plan, enfants, mémoire, connaissances, journal |
 | `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques…, et une copie de l'installeur avec ses fichiers, que le front lance pour ajouter un projet |
 | `~/.claude-coord/_front/` | les données du front (ou le dossier `HELIE_DATA`) |
-| `~/Library/LaunchAgents/com.claude-coord.*.plist` | le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
+| `~/Library/LaunchAgents/com.claude-coord.*.plist` | macOS : le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
 
 Le front n'ajoute à Tailscale que sa propre publication (`tailscale serve`, port 8443), et la retire à l'arrêt.
 `coord/front.sh stop` arrête le front, et `coord/watch.sh stop` le superviseur du projet (chaque projet a le sien) ;
-tous deux retirent leur inscription au démarrage.
+sur macOS, tous deux retirent leur inscription au démarrage.
 
 ## Sécurité
 
@@ -257,8 +280,8 @@ liste de ce que les enfants font sans te demander, avant de lancer un projet.
 ## FAQ
 
 **Est-ce que ça marche sous Linux ou Windows ?**
-Pas encore : le démarrage automatique passe par launchd, et la dictée utilise un outil du Mac. Une version Linux
-serait la bienvenue, voir [CONTRIBUTING.md](CONTRIBUTING.md) (en anglais).
+Linux est pris en charge en bêta : voir [Linux](#linux-bêta) pour ce qui diffère. Windows ne l'est pas ; sous WSL,
+Helie fonctionne comme sous Linux, tant qu'une fenêtre WSL reste ouverte.
 
 **Est-ce que ça consomme plus de tokens que Claude Code seul ?**
 Le superviseur et le front n'appellent aucun modèle. Le coordinateur et chaque enfant sont des sessions Claude Code
@@ -270,8 +293,8 @@ consomme chaque projet.
 Helie n'a pas de serveur. Ton code va là où l'envoient Claude Code, ton git et ton `gh` : chez Anthropic, comme
 avec toute session Claude Code, et sur ton GitHub. Les enfants poussent leurs branches et ouvrent leurs pull
 requests, le superviseur lit les pull requests et leur CI, et les fusionne si `AUTO_MERGE=on`, et le front publie
-ou clone un dépôt quand tu le lui demandes. Le front, la mémoire et la base de connaissances restent sur ton Mac.
-Les notifications passent par le service de push de ton navigateur, sous forme d'un bloc chiffré, ou par iMessage
+ou clone un dépôt quand tu le lui demandes. Le front, la mémoire et la base de connaissances restent sur ton ordinateur.
+Les notifications passent par le service de push de ton navigateur, sous forme d'un bloc chiffré, ou, sur macOS, par iMessage
 si tu l'actives ; elles portent un titre et une ligne courte, par exemple la commande qui attend ton autorisation.
 
 **Puis-je utiliser plusieurs comptes Claude ?**
