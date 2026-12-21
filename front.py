@@ -2688,13 +2688,17 @@ def resolve(coord, zone, rel):
     return full if os.path.exists(full) else None
 
 
-def list_dir(path, zone=""):
-    """Contenu d'un dossier : (dossiers, fichiers), par nom."""
+def list_dir(path, zone="", skipped=None):
+    """Contenu d'un dossier : (dossiers, fichiers), par nom. skipped : reçoit les noms laissés de côté (pas de l'UTF-8)."""
     dirs, files = [], []
     try:
         with os.scandir(path) as it:
             for entry in it:
-                if hidden_here(zone, entry.name) or not memfile.utf8_name(entry.name):
+                if hidden_here(zone, entry.name):
+                    continue
+                if not memfile.utf8_name(entry.name):
+                    if skipped is not None:
+                        skipped.append(entry.name)
                     continue
                 try:
                     st = entry.stat()
@@ -2711,19 +2715,19 @@ def list_dir(path, zone=""):
     return dirs, files
 
 
-def tree(path, zone, rel="", budget=None):
+def tree(path, zone, rel="", budget=None, skipped=None):
     """Un dossier et ce qu'il contient, pour l'afficher en arbre : [{name, rel, mtime, dir, children}].
 
     Au-delà de 600 éléments la page deviendrait lourde : les dossiers suivants gardent children à None
     et s'ouvrent sur leur propre page. Aucune limite de nombre pour autant, seulement d'affichage.
     """
     budget = budget if budget is not None else [600]
-    dirs, files = list_dir(path, zone)
+    dirs, files = list_dir(path, zone, skipped)
     out = []
     for d in dirs:
         sub = (rel + "/" if rel else "") + d["name"]
         budget[0] -= 1
-        kids = tree(os.path.join(path, d["name"]), zone, sub, budget) if budget[0] > 0 else None
+        kids = tree(os.path.join(path, d["name"]), zone, sub, budget, skipped) if budget[0] > 0 else None
         out.append({"name": d["name"], "rel": sub, "mtime": d["mtime"], "dir": True, "children": kids})
     for f in files:
         budget[0] -= 1
@@ -2740,7 +2744,9 @@ def outputs_info(base, keep=OUTPUTS_RECENT, seconds=OUTPUTS_SECONDS):
     """Les artefacts : {recent (les plus récents, du plus récent au plus ancien), files, dirs, size, complete}.
     Tous les fichiers sont comptés, quel que soit leur nombre ; seule la liste montrée est bornée."""
     recent, files, dirs, size, end = [], 0, 0, 0, time.time() + seconds
+    skipped = 0  # noms qui ne sont pas de l'UTF-8
     for dirpath, dirnames, filenames in os.walk(base):
+        skipped += sum(1 for n in dirnames + filenames if not n.startswith(".") and not memfile.utf8_name(n))
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and memfile.utf8_name(d)]
         dirs += len(dirnames)
         for fn in filenames:
@@ -2771,7 +2777,7 @@ def outputs_info(base, keep=OUTPUTS_RECENT, seconds=OUTPUTS_SECONDS):
             continue
         out.append({"rel": rel, "name": os.path.basename(full), "by": rel.split(os.sep)[0] if os.sep in rel else "",
                     "size": fsize, "mtime": mtime})
-    return {"recent": out, "files": files, "dirs": dirs, "size": size, "complete": end is None}
+    return {"recent": out, "files": files, "dirs": dirs, "size": size, "complete": end is None, "skipped": skipped}
 
 
 def count_entries(paths, seconds=2.0):
@@ -2832,10 +2838,11 @@ def memory_forms(coord, files):
 
 def context_info(coord):
     """Tout ce que montre l'onglet Contexte."""
-    _dirs, memory = list_dir(os.path.join(coord, "project"), "memoire")
+    lost_memory, lost_files = [], []
+    _dirs, memory = list_dir(os.path.join(coord, "project"), "memoire", lost_memory)
     memory.sort(key=lambda f: (f["name"] != "MEMORY.md", f["name"].lower()))
     memory_forms(coord, memory)
-    nodes = tree(os.path.join(coord, "knowledge"), "fichiers")
+    nodes = tree(os.path.join(coord, "knowledge"), "fichiers", skipped=lost_files)
     base = os.path.join(coord, "outputs")
     arts = outputs_info(base)
     linked = []
@@ -2846,7 +2853,8 @@ def context_info(coord):
     lines = [ln for ln in read_text(instructions_path(coord)).splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     return {"memory": memory, "tree": nodes, "outputs": arts["recent"], "outputs_total": arts["files"],
             "outputs_size": arts["size"], "linked": linked, "index_limit": MEMORY_INDEX_LIMIT,
-            "total": total + arts["files"] + arts["dirs"], "complete": complete and arts["complete"], "instructions": len(lines)}
+            "total": total + arts["files"] + arts["dirs"], "complete": complete and arts["complete"], "instructions": len(lines),
+            "skipped": {"memory": len(lost_memory), "files": len(lost_files), "outputs": arts["skipped"]}}
 
 
 def looks_like_text(path):
@@ -3749,6 +3757,16 @@ def gh(args, timeout=120, env=None, cwd=None):
         return 127, "", str(exc)
 
 
+def gh_missing():
+    if sys.platform == "darwin":
+        return _("The gh command is not installed on this Mac (brew install gh).")
+    return _("The gh command is not installed on this computer: https://cli.github.com")
+
+
+def git_installed():
+    return bool(shutil.which("git", path=tool_env().get("PATH")))
+
+
 def github_repos(force=False):
     """(dépôts, erreur) : tout ce que ton compte GitHub peut atteindre, lu par gh et gardé cinq minutes.
 
@@ -3761,7 +3779,7 @@ def github_repos(force=False):
                        "--jq", ".[] | {n: .full_name, p: .private, d: .description, u: .pushed_at, a: .archived}"], timeout=90)
     rows, error = [], ""
     if rc == 127:
-        error = _("The gh command is not installed on this Mac (brew install gh).")
+        error = gh_missing()
     elif rc != 0:
         error = (_("gh is not signed in to GitHub: run “gh auth login” on the Mac.") if "auth login" in err
                  else _("GitHub is not answering: ") + " ".join(scrub(err).split())[-200:])
@@ -3992,7 +4010,7 @@ def github_info(force=False):
     info = {"login": "", "orgs": [], "gitignore": [], "licenses": [], "error": ""}
     rc, out, err = gh(["api", "user", "--jq", ".login"], timeout=30)
     if rc == 127:
-        info["error"] = _("The gh command is not installed on this Mac (brew install gh).")
+        info["error"] = gh_missing()
     elif rc != 0:
         info["error"] = (_("gh is not signed in to GitHub: run “gh auth login” on the Mac.") if "auth login" in err
                          else _("GitHub is not answering: ") + " ".join(scrub(err).split())[-200:])
@@ -4038,7 +4056,7 @@ def new_repo_view(folder):
         scan = None
     return {"path": folder, "short": short_path(folder), "link": urllib.parse.quote(folder), "mode": mode, "why": why,
             "name": name, "branch": current_branch(folder) or "main", "commits": has_commits(folder),
-            "identity": bool(ident[0] and ident[1]), "scan": scan, "gh": info, "origin": origin_url(folder)}
+            "identity": bool(ident[0] and ident[1]), "git": git_installed(), "scan": scan, "gh": info, "origin": origin_url(folder)}
 
 
 def start_new_repo(folder, mode, choice):
@@ -5511,6 +5529,7 @@ class TrustFlow:
         # Lu avant le lancement : claude écrit ce fichier dès qu'il s'ouvre. Absent ou illisible, on ne conclut rien.
         config = claude_config()
         self.new_user = isinstance(config, dict) and not config.get("hasCompletedOnboarding")
+        self.onboarded = isinstance(config, dict) and not self.new_user
         self._lock = threading.Lock()
         env = tool_env()
         env["TERM"] = "xterm-256color"
@@ -5588,7 +5607,7 @@ class TrustFlow:
             if self.state == "starting":
                 if self.asking():
                     self.state = "asking"
-                elif self.welcome():
+                elif self.welcome() and not self.onboarded:  # l'extension d'un éditeur a aussi son « Welcome to »
                     self.state, self.message = "failed", _(self.NEVER_OPENED)  # i18n-ok : NEVER_OPENED vient de N_()
                     self._kill()
                 elif self.opened():
@@ -6997,8 +7016,10 @@ def proc_address(address, mapped=False):
 
 def peer_ok(client, server, proc="/proc"):
     """Linux : le bout client de cette connexion locale est-il à notre compte, ou à root (tailscaled, relais de
-    WSL) ? client et server sont des (adresse IPv4, port). Vrai aussi quand /proc/net/tcp ne se lit pas."""
+    WSL) ? client et server sont des (adresse IPv4, port). Dans le doute, non : une table qui refuse de se lire ne
+    vaut pas accord. Vrai quand le système n'a aucune de ces tables."""
     allowed = (os.geteuid(), 0)  # front lancé par root : root seul
+    absent, doubt = True, False  # aucune table n'existe ; une table existe et ne se lit pas
     for attempt in range(3):
         if attempt:
             time.sleep(0.002)  # la table se lit par morceaux : une ligne peut manquer à une lecture
@@ -7006,16 +7027,20 @@ def peer_ok(client, server, proc="/proc"):
             try:
                 with open(os.path.join(proc, "net", name)) as f:
                     rows = f.read().splitlines()
+            except FileNotFoundError:
+                continue  # tcp6 : pas d'IPv6 sur cette machine
             except OSError:
-                if mapped:
-                    break  # pas d'IPv6 sur cette machine
-                return True
+                absent, doubt = False, True
+                continue
+            absent = False
             ends = [proc_address(client, mapped), proc_address(server, mapped)]
             for row in rows:
                 cells = row.split()
                 if len(cells) > 9 and cells[1:3] == ends:
                     # inode 0 : socket déjà fermée par son programme, montrée au nom de root quel qu'en soit l'auteur
                     return cells[9] != "0" and int(cells[7]) in allowed
+    if absent or doubt:
+        return absent
     try:  # WSL en réseau « mirrored » : un client venu de Windows n'a pas de ligne
         with open(os.path.join(proc, "sys", "kernel", "osrelease")) as f:
             return "microsoft" in f.read().lower()
@@ -7281,6 +7306,8 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "init" or not has_commits(folder):
                 ident = git_identity(folder)
                 if not (ident[0] and ident[1]):
+                    if not git_installed():
+                        return self.refuse(_("git is not installed on this computer."))
                     return self.refuse(_("Git does not know your name and email address on this Mac yet. On the Mac: git config --global user.name \"Your name\" then git config --global user.email you@address."))
             choice["github"] = on("github")
             if mode == "publish" and not choice["github"]:

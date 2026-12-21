@@ -68,7 +68,24 @@ class Parsing(unittest.TestCase):
         self.assertTrue(self.check(release="4.4.0-19041-Microsoft"))
 
     def test_no_proc_table(self):
-        self.assertTrue(self.check(tcp=None))
+        self.assertTrue(self.check(tcp=None, tcp6=None))
+        self.assertFalse(self.check(tcp=None))  # une table se lit, sans la ligne du client
+
+    def test_unreadable_table_is_refused(self):
+        """Un refus de droits ou un manque passager de ressources ne vaut pas accord, sous WSL non plus."""
+        def unreadable(names):
+            def fake(path, *a, **kw):
+                if os.path.basename(str(path)) in names:
+                    raise PermissionError(13, "denied")
+                return open(path, *a, **kw)
+            return mock.patch.object(F, "open", fake, create=True)
+        wsl = "5.15.0-microsoft-standard-WSL2"
+        with unreadable(("tcp", "tcp6")):
+            self.assertFalse(self.check(row(C4, S4, ME)))
+            self.assertFalse(self.check(release=wsl))
+        with unreadable(("tcp",)):
+            self.assertFalse(self.check(release=wsl))
+            self.assertTrue(self.check(tcp6=row(C6, S6, ME)))  # la table suivante répond
 
     def test_front_run_by_root(self):
         self.assertTrue(self.check(row(C4, S4, 0), uid=0))

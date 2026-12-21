@@ -1,6 +1,7 @@
 """Linux (bêta) : la commande helie, la langue, l'installeur et les scripts coord/ sur un système qui n'est pas macOS.
 Rien d'extérieur n'est lancé : claude, gh, uname, defaults, id… sont des remplaçants placés dans le PATH."""
 import contextlib
+import http.server
 import io
 import os
 import shutil
@@ -8,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -50,31 +52,78 @@ class Command(unittest.TestCase):
         with mock.patch.object(cli.shutil, "which", lambda name, path: path):
             self.assertIn("/home/linuxbrew/.linuxbrew/bin", cli.find_tool("uv").split(os.pathsep))
 
-    def front_open(self, system, env, code=0):
-        """« helie front open » : (commandes lancées, texte affiché)."""
-        ran, out = [], io.StringIO()
+    def front_open(self, system, env, state="ours"):
+        """« helie front open » : (code, commandes lancées, texte affiché, erreurs)."""
+        ran, out, err = [], io.StringIO(), io.StringIO()
 
         def run(cmd, **kw):
             ran.append(cmd)
-            return subprocess.CompletedProcess(cmd, code)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        def popen(cmd, **kw):
+            ran.append(cmd)
+            self.assertTrue(kw["start_new_session"])
+            self.assertEqual((kw["stdout"], kw["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
+            return mock.Mock(wait=mock.Mock(side_effect=subprocess.TimeoutExpired(cmd, 2)))  # reste au premier plan
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "platform", system), \
                 mock.patch.object(cli, "find_tool", lambda name: "/x/" + name), \
                 mock.patch.object(cli.os.path, "isfile", lambda path: True), \
                 mock.patch.object(cli, "front_port", lambda: "9100"), \
-                mock.patch.object(cli.subprocess, "run", run), contextlib.redirect_stdout(out):
-            self.assertEqual(cli.main(["front", "open"]), 0)
-        return ran, out.getvalue()
+                mock.patch.object(cli, "front_state", lambda port: state), \
+                mock.patch.object(cli.subprocess, "run", run), mock.patch.object(cli.subprocess, "Popen", popen), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["front", "open"])
+        return code, ran, out.getvalue(), err.getvalue()
 
     def test_front_open(self):
         url = "http://127.0.0.1:9100/"
-        self.assertEqual(self.front_open("linux", {"DISPLAY": ":0"}), ([["/x/xdg-open", url]], ""))
-        self.assertEqual(self.front_open("linux", {"WAYLAND_DISPLAY": "wayland-0"}), ([["/x/xdg-open", url]], ""))
-        self.assertEqual(self.front_open("linux", {}), ([], url + "\n"))
-        self.assertEqual(self.front_open("linux", {"DISPLAY": ":0"}, code=3)[1], url + "\n")
-        self.assertEqual(self.front_open("darwin", {}), ([["/x/open", url]], ""))
-        ran, out = self.front_open("linux", {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 22", "USER": "ana"})
-        self.assertEqual(ran, [])
-        self.assertIn("ssh -L 9100:127.0.0.1:9100 ana@10.0.0.9", out)
+        for env in ({"DISPLAY": ":0"}, {"WAYLAND_DISPLAY": "wayland-0"}):
+            self.assertEqual(self.front_open("linux", env), (0, [["/x/xdg-open", url]], url + "\n", ""))
+        self.assertEqual(self.front_open("linux", {}), (0, [], url + "\n", ""))
+        self.assertEqual(self.front_open("darwin", {}), (0, [["/x/open", url]], "", ""))
+
+    def test_front_open_says_when_it_is_not_ours(self):
+        code, ran, out, err = self.front_open("linux", {"DISPLAY": ":0"}, state="stopped")
+        self.assertEqual((code, ran, out), (1, [], ""))
+        self.assertIn("helie front start", err)
+        code, ran, out, err = self.front_open("linux", {"DISPLAY": ":0"}, state="other")
+        self.assertEqual((code, ran, out), (1, [], ""))
+        self.assertIn("FRONT_PORT", err)
+        code, ran, _out, err = self.front_open("darwin", {}, state="stopped")
+        self.assertEqual((code, len(ran)), (0, 1))
+        self.assertIn("helie front start", err)
+
+    def test_ssh_command(self):
+        def said(connection):
+            return self.front_open("linux", {"SSH_CONNECTION": connection, "USER": "ana"})[2]
+        self.assertIn("run ssh -L 9100:127.0.0.1:9100 ana@10.0.0.9,", said("10.0.0.2 50000 10.0.0.9 22"))
+        self.assertIn("run ssh -p 2222 -L 9100:127.0.0.1:9100 ana@10.0.0.9,", said("10.0.0.2 50000 10.0.0.9 2222"))
+        self.assertIn("ana@this-machine", said("fe80::1%eth0 50000 fe80::2%eth0 22"))
+
+    def test_front_state(self):
+        class Answer(http.server.BaseHTTPRequestHandler):
+            code, mark = 200, True
+
+            def do_GET(self):
+                self.send_response(self.code)
+                if self.mark:
+                    self.send_header("X-Coord-Front", "1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        try:
+            self.assertEqual(cli.front_state(port), "ours")
+            Answer.code, Answer.mark = 403, False
+            self.assertEqual(cli.front_state(port), "other")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(cli.front_state(port), "stopped")
 
     def test_pip_refused_on_linux(self):
         err = io.StringIO()
@@ -205,6 +254,114 @@ class Installed(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("the coordinator is not started", r.stderr)
         self.assertNotIn("To talk to it", r.stdout)
+
+    def start(self, claude):
+        """start-coordinator.sh avec ce faux claude ($1 $2 : la commande demandée)."""
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        shim(os.path.join(self.project, "coord"), "watch.sh", "exit 0")
+        shim(self.shims, "claude", claude)
+        launched = os.path.join(self.home, ".claude-coord", "project", "COORDINATOR_LAUNCH")
+        r = subprocess.run(["bash", "coord/start-coordinator.sh"], cwd=self.project, env=self.env, capture_output=True,
+                           text=True)
+        return r, os.path.exists(launched)
+
+    def test_coordinator_that_did_not_start(self):
+        r, noted = self.start('case "$1" in --bg) echo "Workspace not trusted." ;; *) exit 1 ;; esac')
+        self.assertEqual((r.returncode, noted), (1, False), r.stdout + r.stderr)
+        self.assertIn("Workspace not trusted.", r.stderr)
+        self.assertNotIn("To talk to it", r.stdout)
+
+    def test_coordinator_signed_out_or_not(self):
+        fake = ('case "$1" in --bg) echo "backgrounded · 1234 · coordinator-project" ;; '
+                'auth) echo \'{ "loggedIn": %s }\'; exit 1 ;; *) exit 1 ;; esac')
+        r, noted = self.start(fake % "false")
+        self.assertEqual((r.returncode, noted), (0, True), r.stdout + r.stderr)
+        self.assertIn("not signed in", r.stderr)
+        self.assertIn("To talk to it", r.stdout)
+        r, _noted = self.start(fake % "true")
+        self.assertNotIn("not signed in", r.stderr)
+
+    def test_status_says_when_gh_is_missing_or_fails(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        def status():
+            r = subprocess.run(["bash", "coord/status.sh"], cwd=self.project, env=self.env, capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+        shim(self.shims, "claude", "echo '[]'")
+        shim(self.shims, "gh", "echo 'please run gh auth login' >&2; echo more >&2; exit 4")
+        self.assertIn("gh failed, the pull requests are not listed: please run gh auth login\n", status())
+        shim(self.shims, "gh", "echo '12  a fix'")
+        self.assertIn("== Open PRs: .\n12  a fix\n", status())
+        os.remove(os.path.join(self.shims, "gh"))
+        if not shutil.which("gh", path=self.env["PATH"]):
+            self.assertIn("gh cannot be found", status())
+
+    def test_missing_claude_and_gh_say_where_to_get_them(self):
+        for name in ("claude", "gh"):
+            os.remove(os.path.join(self.shims, name))
+        if shutil.which("claude", path=self.env["PATH"]) or shutil.which("gh", path=self.env["PATH"]):
+            self.skipTest("claude ou gh installé sur ce système")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("https://docs.claude.com/en/docs/claude-code/setup", r.stderr)
+        self.assertIn("https://cli.github.com, not from the Ubuntu or Debian package", r.stderr)
+
+    def test_path_that_is_not_utf8_is_refused_before_anything(self):
+        folder = os.fsencode(self.tmp) + b"/proj\xe9t"
+        try:
+            os.makedirs(folder)
+        except OSError:
+            self.skipTest("ce système de fichiers refuse ce nom")
+        subprocess.run(["git", "init", "-q"], cwd=folder, env=self.env, check=True)
+        r = subprocess.run(["bash", INSTALLER], cwd=folder, env=self.env, capture_output=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"not UTF-8", r.stderr)
+        self.assertEqual(os.listdir(folder), [b".git"])
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_installs_without_cmp(self):
+        folder = os.path.join(self.tmp, "without-cmp")
+        os.makedirs(folder)
+        for d in ("/usr/bin", "/bin"):
+            for name in os.listdir(d):
+                if name not in ("cmp", "uname") and name not in os.listdir(self.shims) \
+                        and not os.path.lexists(os.path.join(folder, name)):
+                    os.symlink(os.path.join(d, name), os.path.join(folder, name))
+        self.env["PATH"] = self.shims + ":" + folder
+        for _again in (1, 2):
+            r = subprocess.run([shutil.which("bash"), INSTALLER], cwd=self.project, env=self.env, capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("cmp:", r.stderr)
+        self.assertNotIn("differs", r.stdout)
+        self.assertNotIn("updated:", r.stdout)
+
+    def test_front_of_another_account_holds_the_port(self):
+        class Refuse(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Refuse)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        data = os.path.join(self.tmp, "data")
+        os.makedirs(data)
+        with open(os.path.join(data, "config.env"), "w", encoding="utf-8") as f:
+            f.write("FRONT_PORT='%d'\nFRONT_TAILSCALE='off'\nFRONT_AUTOSTART='off'\n" % server.server_address[1])
+        r = subprocess.run(["bash", os.path.join(ROOT, "front.sh"), "start"], env=dict(self.env, HELIE_DATA=data),
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("another account", r.stderr)
+        self.assertRegex(r.stderr, r"FRONT_PORT='\d+'")
 
     def test_root_may_not_bypass_permissions(self):
         r = self.install()

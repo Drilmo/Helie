@@ -6409,6 +6409,13 @@ def memory_links(slug, html_text, known):
                   lambda m: link(m.group(1) + ".md", m.group(1)) if m.group(1) + ".md" in known else m.group(0), html_text)
 
 
+def left_out(n):
+    """Sous une liste de fichiers : combien sont absents parce que leur nom n'est pas de l'UTF-8 ; rien sinon."""
+    if not n:
+        return ""
+    return i18n.form(n, "%d file left out: its name is not UTF-8.", "%d files left out: their names are not UTF-8.") % n
+
+
 def context(slug, info, token, glob, note="", now=None):
     """L'onglet Contexte : ce que le coordinateur et les enfants savent du projet, hors du code."""
     now = now or time.time()
@@ -6417,6 +6424,7 @@ def context(slug, info, token, glob, note="", now=None):
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
     out.append(rag_banner(slug, info.get("rag")))
 
+    lost = info.get("skipped") or {}
     count = info.get("instructions", 0)
     out.append(section("instructions", _("Instructions"), 1 if count else 0, [
         entry("/p/%s/consignes" % e(slug), ic("note", "c-calme"), _("Project instructions"),
@@ -6451,7 +6459,8 @@ def context(slug, info, token, glob, note="", now=None):
     out.append(section("memoire", _("Memory"), len(memory), shown, actions + fix,
                        _("The coordinator and the children all write here: one file per subject, and a “tache-…” file per child task. "
                          "The MEMORY.md index is given to every session as soon as it starts. The other files are recalled to it when "
-                         "they relate to the message received, and can be found through search.")))
+                         "they relate to the message received, and can be found through search.")
+                       + (" " + left_out(lost["memory"]) if lost.get("memory") else "")))
 
     rows = []
     for link in info.get("linked") or []:
@@ -6465,7 +6474,8 @@ def context(slug, info, token, glob, note="", now=None):
     if not rows:
         rows.append('<li class="vide">%s</li>' % _("Files, notes or folders you add for the children appear here."))
     out.append(section("fichiers", _("Files"), total, rows,
-                       section_actions([("/p/%s/connaissances" % e(slug), "plus", _("Add files"), "")])))  # i18n-ok : adresse
+                       section_actions([("/p/%s/connaissances" % e(slug), "plus", _("Add files"), "")]),  # i18n-ok : adresse
+                       after=left_out(lost.get("files"))))
 
     outputs = info.get("outputs") or []
     n_outputs = info.get("outputs_total", len(outputs))
@@ -6484,7 +6494,9 @@ def context(slug, info, token, glob, note="", now=None):
     else:
         actions = section_actions([("/p/%s/tri" % e(slug), "trier", _("Sort the artifacts"), "")])  # i18n-ok : adresse
     out.append(section("artefacts", _("Artifacts"), n_outputs, rows, actions,
-                       after=_("The 60 most recent; all the others, folder by folder, under “See all”.") if n_outputs > 60 else ""))
+                       after=" ".join(x for x in (
+                           _("The 60 most recent; all the others, folder by folder, under “See all”.") if n_outputs > 60 else "",
+                           left_out(lost.get("outputs"))) if x)))
     if info.get("rag"):
         out.append(rag_section(slug, info["rag"], token, now))
     n_total = info.get("total", 0)
@@ -7213,10 +7225,13 @@ def new_repo(view, job, token, glob):
     gh = view.get("gh") or {}
     commits = bool(view.get("commits"))
     first = mode == "init" or not commits  # un premier commit est à faire
-    identity_bad = first and not view.get("identity")
+    no_git = not view.get("git", True)
+    identity_bad = no_git or (first and not view.get("identity"))
     gh_error = gh.get("error") or ""
     body = []
-    if identity_bad:
+    if no_git:
+        body.append('<ul class="lignes haut">%s</ul>' % notice("bad", _("git is not installed on this computer.")))
+    elif identity_bad:
         body.append('<ul class="lignes haut">%s</ul>'
                     % notice("bad", _("Git does not know your name and address yet"),
                              _('On the Mac: <code>git config --global user.name "Your name"</code> then '

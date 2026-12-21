@@ -106,6 +106,36 @@ class Names(Tmp):
         self.assertNotIn("T\udce9l", [n for n, __ in codestats.repos_of(self.tmp)])
         self.readable(memfile.overview(self.tmp))
 
+    def test_left_out_names_are_counted(self):
+        info = F.context_info(self.tmp)
+        self.assertEqual(info["skipped"], {"memory": 1, "files": 0, "outputs": 3})
+        with open(os.path.join(os.fsencode(self.tmp), b"project/autre\xe9.md"), "wb"):
+            pass
+        self.assertEqual(F.context_info(self.tmp)["skipped"]["memory"], 2)
+        page = ui.context("p", F.context_info(self.tmp), "t", F.global_info())
+        self.assertIn("2 fichiers laissés de côté", page)
+        self.assertIn("3 fichiers laissés de côté", page)
+
+
+class MissingTools(Tmp):
+    def test_gh_advice_follows_the_system(self):
+        with mock.patch.object(F, "gh", return_value=(127, "", "")):
+            for system, word in (("linux", "https://cli.github.com"), ("darwin", "brew install gh")):
+                with mock.patch.object(F.sys, "platform", system):
+                    for said in (F.github_repos(force=True)[1], F.github_info(force=True)["error"]):
+                        self.assertIn(word, said)
+        F._REPOS.update({"t": 0, "rows": None, "error": ""})
+        F._GH_INFO.update({"t": 0, "data": None})
+
+    def test_new_repository_page_without_git(self):
+        with mock.patch.object(F, "git_installed", return_value=False), \
+                mock.patch.object(F, "github_info", return_value={"login": "a", "orgs": [], "gitignore": [], "licenses": [],
+                                                                 "error": ""}), \
+                mock.patch.object(F, "repo_place", return_value=("init", "")):
+            page = ui.new_repo(F.new_repo_view(self.tmp), None, "t", F.global_info())
+        self.assertIn("git n'est pas installé", page)
+        self.assertNotIn("Git ne connaît pas", page)
+
 
 class Folders(unittest.TestCase):
     def test_protected_only_on_macos(self):
@@ -182,6 +212,11 @@ class FirstRun(Tmp):
 
     def test_welcome_screen(self):
         self.assert_never_opened(self.flow(self.WELCOME))
+
+    def test_editor_welcome_after_onboarding(self):
+        flow = self.flow(self.WELCOME + "\nsleep 2\nexit 0", config={"hasCompletedOnboarding": True})
+        self.assertNotIn("jamais été ouvert", flow.message)
+        self.assertIn("arrêté avant la fin", flow.message)
 
     def test_not_onboarded_is_not_approved(self):
         flow = self.flow(self.USUAL, config={"numStartups": 1})

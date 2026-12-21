@@ -168,10 +168,13 @@ Linux support is new: expect rough edges, and please report them.
 - Install git, Python 3.9 or newer and curl with your distribution's package manager.
 - Install Claude Code with its [official installer](https://docs.claude.com/en/docs/claude-code/setup), then open
   `claude` once and sign in.
-- Install `gh` from <https://cli.github.com>, not from Ubuntu or Debian: GitHub declares their 2.45 and 2.46
-  versions broken.
+- Install `gh` from <https://cli.github.com>, not from Ubuntu or Debian: their packages are too old or
+  broken.
 - Install Helie with `uv tool install helie` or `pipx install helie`, never with `pip` on a recent Ubuntu or Debian,
-  which refuses it. If `helie` or `claude` is then not found, open a new terminal, or run `uv tool update-shell`.
+  which refuses it. If `helie` or `claude` is then not found, run `pipx ensurepath` (with pipx) or
+  `uv tool update-shell` (with uv), then open a new terminal.
+- On a machine shared by several accounts, each account needs its own front port: set `FRONT_PORT` in
+  `~/.claude-coord/_front/config.env`.
 - Not available on Linux: dictation and iMessage notifications. Not yet: automatic restart and sleep prevention, so
   start the front and the supervisor again after a restart of the computer (`coord/start-coordinator.sh`), and keep
   the computer from sleeping yourself.

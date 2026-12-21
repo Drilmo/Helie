@@ -250,6 +250,10 @@ for p in "$ROOT" "$COORD_DIR" "$KB_BIN"; do
       t "Unsupported path (quote, backslash, dollar sign or backtick): %s" "$p" >&2
       exit 1 ;;
   esac
+  if ! python3 -I -c 'import os, sys; os.fsencode(sys.argv[1]).decode("utf-8")' "$p" 2>/dev/null; then
+    t "Unsupported path (its name is not UTF-8): %s" "$p" >&2
+    exit 1
+  fi
 done
 case "$ROOT" in
   *\ *) t "Warning: the project path contains a space; a shell command that quotes this path triggers a permission request and blocks the child. Prefer a folder without a space." >&2 ;;
@@ -350,6 +354,13 @@ for tool in claude gh; do
       t "Warning: claude is installed in ~/.local/bin, which is not in your PATH. Add this line to your shell's startup file, then open a new terminal: %s" 'export PATH="$HOME/.local/bin:$PATH"' >&2
     else
       t "Warning: the command '%s' cannot be found on this machine." "$tool" >&2
+      if [ "$tool" = "claude" ]; then
+        t "Install it with its official installer: %s" "https://docs.claude.com/en/docs/claude-code/setup" >&2
+      elif [ "$(uname -s)" = "Linux" ]; then
+        t "Install it from %s, not from the Ubuntu or Debian package, which is too old or broken." "https://cli.github.com" >&2
+      else
+        t "Install it from %s." "https://cli.github.com" >&2
+      fi
     fi
   fi
 done
@@ -413,6 +424,12 @@ sys.exit(0 if rules(sys.argv[1]) == rules(sys.argv[2]) else 1)
 __PY__
 }
 
+same_file() { # same_file <a> <b> : vrai si le contenu est le même ; cmp (diffutils) manque sur certaines machines
+  if command -v cmp >/dev/null 2>&1; then cmp -s "$1" "$2"; return; fi
+  python3 -I -c 'import filecmp, sys
+sys.exit(0 if filecmp.cmp(sys.argv[1], sys.argv[2], shallow=False) else 1)' "$1" "$2" 2>/dev/null
+}
+
 put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
   local target="$1" tmp
   # À côté de la cible : mv reste atomique même quand /tmp est un autre système de fichiers.
@@ -436,7 +453,7 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
   if [ ! -e "$target" ]; then
     mv "$tmp" "$target"
     t "created: %s" "$target"
-  elif cmp -s "$tmp" "$target" || { [ "${target%settings.json}" != "$target" ] && same_settings "$tmp" "$target"; }; then
+  elif same_file "$tmp" "$target" || { [ "${target%settings.json}" != "$target" ] && same_settings "$tmp" "$target"; }; then
     rm -f "$tmp"
     t "unchanged: %s" "$target"
   else
@@ -453,7 +470,7 @@ tool() { # tool <chemin> : programme de l'outil lui-même (script, serveur) ; to
   if [ ! -e "$target" ]; then
     mv "$tmp" "$target"
     t "created: %s" "$target"
-  elif cmp -s "$tmp" "$target"; then
+  elif same_file "$tmp" "$target"; then
     rm -f "$tmp"
     t "unchanged: %s" "$target"
   else
@@ -823,6 +840,9 @@ tool "$FRONT_BIN_DIR/i18n.py" < "$SRC/i18n.py"
 
 tool "$FRONT_BIN_DIR/locales/fr.json" < "$SRC/locales/fr.json"
 tool "$FRONT_BIN_DIR/VERSION" < "$SRC/VERSION"
+# Avant kb, qui l'importe : un nouveau kb ne doit jamais trouver l'ancien memfile.py.
+tool "$FRONT_BIN_DIR/memfile.py" < "$SRC/memfile.py"
+chmod +x "$MEMORY_BIN"
 
 # --------------------------------------------------------------------------
 # Base de connaissances : recherche locale (équivalent du RAG des projets)
@@ -843,9 +863,6 @@ tool "$FRONT_BIN_DIR/webpush.py" < "$SRC/webpush.py"
 
 tool "$FRONT_BIN_DIR/customview.py" < "$SRC/customview.py"
 chmod +x "$VIEW_BIN"
-
-tool "$FRONT_BIN_DIR/memfile.py" < "$SRC/memfile.py"
-chmod +x "$MEMORY_BIN"
 
 tool "$FRONT_BIN_DIR/planmcp.py" < "$SRC/planmcp.py"
 chmod +x "$PLAN_BIN"
@@ -967,7 +984,7 @@ if ! [ "$SRC" -ef "$FRONT_BIN_DIR" ]; then
     helie_from="$SRC/$helie_file"
     if [ "$helie_file" = install-coordinator.sh ]; then helie_from="$SRC/$(basename "$helie_self")"; fi
     helie_to="$FRONT_BIN_DIR/$helie_file"
-    if ! cmp -s "$helie_from" "$helie_to"; then
+    if ! same_file "$helie_from" "$helie_to"; then
       if ! { mkdir -p "$(dirname "$helie_to")" && cp "$helie_from" "$helie_to.tmp" && mv "$helie_to.tmp" "$helie_to"; } 2>/dev/null; then
         rm -f "$helie_to.tmp" 2>/dev/null || true
         helie_failed="$helie_file"

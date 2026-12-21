@@ -18,7 +18,8 @@ the report stays private. Describe what happens, how to reproduce it and what yo
 - Shared computer, Linux: a local connection from another user account is refused before the request is read, for
   every page. Root is accepted (`tailscaled` runs as root), so another local proxy running under its own account is
   refused. On WSL, a connection that Linux cannot attribute to any account (Windows with mirrored networking) is
-  accepted.
+  accepted. When Linux's table of connections cannot be read, the connection is refused; only on a system that has no
+  such table at all (no `/proc/net/tcp`) are connections accepted without this check.
 - Shared computer, macOS: **not protected yet**. Any account with an open session can read the front and act as you.
   Do not run the front on a Mac shared by several open sessions.
 - Tailscale identifies a computer, not a user account: another account of your computer that opens the published

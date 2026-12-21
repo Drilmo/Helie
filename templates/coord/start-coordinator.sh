@@ -35,6 +35,13 @@ if [ -f "$ROOT/coord/mcp.json" ]; then MCP=(--mcp-config "$ROOT/coord/mcp.json")
 # On note les réglages du lancement : le front sait ainsi si le coordinateur en cours a ceux du projet.
 note_launch() { printf '%s %s %s\n' "$MODEL" "$EFFORT" "$MODE" > "$COORD_DIR/COORDINATOR_LAUNCH"; }
 
+# Lancée mais sans compte, la session répondrait « Not logged in » : le dire. Toute autre réponse : rien.
+warn_signed_out() {
+  case "$(claude auth status </dev/null 2>/dev/null || true)" in
+    *'"loggedIn": false'*) t "Claude Code is not signed in: open claude in a terminal and sign in." >&2 ;;
+  esac
+}
+
 # Sans claude, rien ne démarrerait : le dire avant d'annoncer quoi que ce soit.
 if ! command -v claude >/dev/null 2>&1; then
   t "The command 'claude' cannot be found: the coordinator is not started. Install Claude Code, or add its folder to your PATH (often ~/.local/bin)." >&2
@@ -110,6 +117,7 @@ EOF
       note_launch
       printf '%s\n' "$OUT" | grep -E 'backgrounded|note:' || true
       t "Coordinator relaunched: model %s, effort %s, mode %s." "$MODEL" "$EFFORT" "$MODE"
+      warn_signed_out
     else
       printf '%s\n' "$OUT" >&2
       exit 1
@@ -125,7 +133,7 @@ else
   if [ -z "$FIRST" ]; then
     FIRST="$(t "Start: read the project configuration, instructions and memory, then give me a status update in a few lines.")"
   fi
-  claude --bg \
+  OUT="$(claude --bg \
     --agent coordinator \
     --name "$NAME" \
     --model "$MODEL" \
@@ -133,8 +141,17 @@ else
     --permission-mode "$MODE" \
     ${MCP[@]+"${MCP[@]}"} \
     --settings "$ROOT/coord/coordinator-settings.json" \
-    "$FIRST" 2>&1 | grep -E 'backgrounded|not trusted|rror' || true
+    "$FIRST" 2>&1)" || true
+  # Sans « backgrounded », rien n'est parti : dossier non approuvé, erreur de claude…
+  case "$OUT" in
+    *backgrounded*) ;;
+    *) if [ -z "$OUT" ]; then OUT="$(t "claude gave no answer: the coordinator is not started.")"; fi
+       printf '%s\n' "$OUT" >&2
+       exit 1 ;;
+  esac
+  printf '%s\n' "$OUT" | grep -E 'backgrounded|note:|rror' || true
   note_launch
+  warn_signed_out
 fi
 t "To talk to it: open the tracking front, project page, Coordinator tab."
 if [ -x "${FRONT_SH:-}" ]; then "$FRONT_SH" url 2>/dev/null | sed -n '1p;/Tailscale/p' || true; fi

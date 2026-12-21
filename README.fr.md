@@ -167,11 +167,13 @@ La prise en charge de Linux est récente : attends-toi à des défauts, et signa
 - Installe git, Python 3.9 ou plus récent et curl avec le gestionnaire de paquets de ta distribution.
 - Installe Claude Code avec son [installeur officiel](https://docs.claude.com/en/docs/claude-code/setup), puis ouvre
   `claude` une fois et connecte-toi.
-- Installe `gh` depuis <https://cli.github.com>, pas depuis Ubuntu ou Debian : GitHub déclare leurs versions 2.45 et
-  2.46 cassées.
+- Installe `gh` depuis <https://cli.github.com>, pas depuis Ubuntu ou Debian : leurs paquets sont trop anciens ou
+  cassés.
 - Installe Helie avec `uv tool install helie` ou `pipx install helie`, jamais avec `pip` sur un Ubuntu ou un Debian
-  récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, ouvre un nouveau terminal, ou lance
-  `uv tool update-shell`.
+  récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, lance `pipx ensurepath` (avec pipx) ou
+  `uv tool update-shell` (avec uv), puis ouvre un nouveau terminal.
+- Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : règle `FRONT_PORT` dans
+  `~/.claude-coord/_front/config.env`.
 - Absents sous Linux : la dictée et les notifications iMessage. Pas encore là : le redémarrage automatique et le
   blocage de la mise en veille. Après un redémarrage de l'ordinateur, relance donc le front et le superviseur
   (`coord/start-coordinator.sh`), et empêche toi-même la mise en veille.

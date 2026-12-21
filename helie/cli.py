@@ -5,6 +5,7 @@ installer in the current folder. `helie upgrade` asks the package manager that i
 pip) for the new version, then installs it again in every project the front knows, so that their scripts follow.
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 from helie import source_dir, version
@@ -392,18 +394,38 @@ def front_port():
     return port
 
 
+def front_state(port):
+    """Qui répond à /healthz, comme front.sh le lit : « ours » (en-tête X-Coord-Front), « other » (403 : le front d'un
+    autre compte), « stopped », ou « slow » (quelqu'un écoute sans répondre à temps : on ne conclut rien)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open("http://127.0.0.1:%s/healthz" % port, timeout=5) as r:
+            return "ours" if "x-coord-front" in r.headers else "stopped"
+    except urllib.error.HTTPError as exc:
+        if "x-coord-front" in exc.headers:
+            return "ours"
+        return "other" if exc.code == 403 else "stopped"
+    except (OSError, http.client.HTTPException) as exc:
+        return "slow" if isinstance(getattr(exc, "reason", exc), socket.timeout) else "stopped"
+
+
 def open_url(url):
-    """Ouvre l'adresse dans le navigateur ; sans écran ou sans programme pour le faire, l'affiche."""
-    tool = None
+    """Ouvre l'adresse dans le navigateur. Hors macOS l'adresse est toujours affichée, et xdg-open part à part, sans
+    sa sortie : il peut rester au premier plan avec le navigateur, ou se plaindre longuement de n'en trouver aucun."""
     if sys.platform == "darwin":
         tool = find_tool("open")
-    elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        tool = find_tool("xdg-open")
-    code = subprocess.run([tool, url]).returncode if tool else None
-    if sys.platform == "darwin" and tool:
-        return code
-    if code != 0:
+        if tool:
+            return subprocess.run([tool, url]).returncode
         print(url)
+        return 0
+    print(url, flush=True)
+    tool = find_tool("xdg-open") if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else None
+    if tool:
+        try:
+            subprocess.Popen([tool, url], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return 0
 
 
@@ -413,10 +435,13 @@ def tunnel_hint(port):
     if not seen:
         return
     host = seen[2] if len(seen) > 2 else socket.gethostname()
+    if "%" in host:  # adresse de lien local : sa zone nomme une carte réseau de cette machine-ci
+        host = "this-machine"
     user = os.environ.get("USER") or os.environ.get("LOGNAME")
+    target = "%s@%s" % (user or "user", host) if user or host == "this-machine" else host
+    option = "-p %s " % seen[3] if len(seen) > 3 and seen[3] != "22" else ""
     print(_("You are connected over SSH. On your other computer, run %s, then open %s there.")
-          % ("ssh -L %s:127.0.0.1:%s %s" % (port, port, "%s@%s" % (user, host) if user else host),
-             "http://127.0.0.1:%s/" % port))
+          % ("ssh %s-L %s:127.0.0.1:%s %s" % (option, port, port, target), "http://127.0.0.1:%s/" % port))
 
 
 def cmd_front(args):
@@ -426,6 +451,14 @@ def cmd_front(args):
         return 1
     if args.action == "open":
         port = front_port()
+        state = front_state(port)
+        if state == "stopped":
+            print(_("The front is stopped: start it with %s.") % "helie front start", file=sys.stderr)
+        elif state == "other":
+            print(_("Port %s serves the front of another account on this computer: write another FRONT_PORT in %s, then run %s.")
+                  % (port, os.path.join(front_dir(), "config.env"), "helie front start"), file=sys.stderr)
+        if state in ("stopped", "other") and sys.platform != "darwin":
+            return 1
         code = open_url("http://127.0.0.1:%s/" % port)
         tunnel_hint(port)
         return code
