@@ -221,7 +221,8 @@ class Base(unittest.TestCase):
         return [c for c in self.calls() if c[:1] == ["auto"]]
 
     def run_proc(self, env=None):
-        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "autoswitch.py"), "run", "--data", os.path.realpath(self.tmp)],
+        p = subprocess.Popen([sys.executable, "-X", "faulthandler", os.path.join(ROOT, "autoswitch.py"), "run", "--data",
+                              os.path.realpath(self.tmp)],
                              env=env or self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.procs.append(p)
@@ -240,7 +241,46 @@ class Base(unittest.TestCase):
         try:
             p.wait(20)
         except subprocess.TimeoutExpired:
-            self.fail("run ne s'est pas arrêté")
+            p.send_signal(signal.SIGABRT)  # faulthandler (voir run_proc) dit où chaque fil est bloqué
+            self.fail("run ne s'est pas arrêté\n" + p.communicate(timeout=20)[1].decode("utf-8", "replace")[-3000:])
+
+
+# La boucle de `run`, sans cswap : l'arrêt est demandé à la k-ième ligne exécutée par le fil principal, pour chaque k d'un
+# tour. C'est ce que fait un signal, dont le gestionnaire s'exécute dans ce fil, entre deux instructions.
+STOP_ANYWHERE = """
+import faulthandler, sys
+faulthandler.dump_traceback_later(60, exit=True)
+sys.path.insert(0, sys.argv[1])
+import autoswitch as a
+a.RETRY_FIRST = a.RETRY_MAX = 0.001
+a.enabled = lambda: True
+a.append_history = lambda *x, **k: None
+a.Runner.kill_orphan = a.Runner.watch_config = lambda self: None
+a.Runner.set_status = lambda self, drop=(), **f: None
+
+def stop_at(at):
+    r, seen, turns = a.Runner(), [0], [0]
+    def run_once():
+        turns[0] += 1
+        if turns[0] == 3:
+            r.on_term()
+        return 3, [], 0
+    r.run_once = run_once
+    def trace(frame, event, arg):
+        seen[0] += 1
+        if seen[0] == at:
+            r.on_term()
+        return trace
+    sys.settrace(trace)
+    r.loop()
+    sys.settrace(None)
+    return seen[0]
+
+lines = stop_at(0)
+for at in range(1, lines + 1):
+    stop_at(at)
+print("stopped", lines)
+"""
 
 
 class TestGuard(Base):
@@ -1218,6 +1258,12 @@ class TestRobust(Base):
             self.stopped(p)
         finally:
             os.environ.pop("HELIE_AUTOSWITCH_RETRY", None)
+
+    def test_a_stop_signal_is_never_lost_nor_blocks(self):
+        r = subprocess.run([sys.executable, "-c", STOP_ANYWHERE, ROOT], env=self.env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-3000:])
+        self.assertGreater(int(r.stdout.split()[1]), 40)
 
     def test_start_clears_old_status(self):
         auto.write_json(auto.STATUS, {"lastError": {"message": "vieux"}, "lastExit": {"code": 1}, "downSince": "2020-01-01T00:00:00"})

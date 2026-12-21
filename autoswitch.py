@@ -26,6 +26,7 @@ import fcntl
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import signal
@@ -291,8 +292,10 @@ class Runner:
     def __init__(self):
         self.status = {}
         self.status_lock = threading.Lock()
-        self.wake = threading.Event()
-        self.stopping = False          # SIGTERM ou désactivation : durable, l'Event seul peut se perdre
+        # Pas un Event : un signal reçu pendant son clear() ou son wait() attendrait un verrou que ce même fil tient déjà,
+        # et `run` ne s'arrêterait plus. Le put() d'une SimpleQueue, lui, peut interrompre un get() du même fil.
+        self.wake = queue.SimpleQueue()
+        self.stopping = False          # SIGTERM ou désactivation : durable, le réveil seul peut se perdre
         self.reload_requested = False  # SIGHUP : remis à faux au moment où cswap est relancé
         self.proc = None
         self.last_error = ("", 0.0)
@@ -330,18 +333,18 @@ class Runner:
 
     def on_term(self, *__):
         self.stopping = True
-        self.wake.set()
+        self.wake.put(None)
         self.terminate()
 
     def on_hup(self, *__):
         self.reload_requested = True
-        self.wake.set()
+        self.wake.put(None)
         self.terminate()
 
     def shutdown(self):
         """L'arrêt propre : SIGTERM à cswap, attente de 90 secondes au plus, puis SIGKILL."""
         self.stopping = True
-        self.wake.set()
+        self.wake.put(None)
         self.terminate()
         proc = self.proc
         if proc is not None:
@@ -540,11 +543,14 @@ class Runner:
                 fields["downSince"] = now()  # début de la série de plantages : remis à zéro au premier relevé qui suit
             self.set_status(**fields)
             time.sleep(float(os.environ.get("HELIE_AUTOSWITCH_WINDOW") or os.environ.get("ORBITE_AUTOSWITCH_WINDOW") or 0))  # élargit la fenêtre qui suit, pour les tests
-            self.wake.clear()
-            # Un signal arrivé avant le clear() n'a plus laissé de trace dans l'Event : les drapeaux durables le gardent.
+            self.wake = queue.SimpleQueue()
+            # Un signal arrivé avant cette ligne n'a plus laissé de trace dans la file : les drapeaux durables le gardent.
             if self.stopping or self.reload_requested or not enabled():
                 continue
-            self.wake.wait(delay)
+            try:
+                self.wake.get(timeout=delay)
+            except queue.Empty:
+                pass
         self.shutdown()
         self.set_status(state="stopped", cswapPid=None)
         append_history({"event": "helie-stop"})
