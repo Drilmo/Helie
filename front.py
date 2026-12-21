@@ -21,6 +21,7 @@ import datetime
 import email.parser
 import email.utils
 import email.policy
+import errno
 import fcntl
 import fnmatch
 import glob
@@ -4989,10 +4990,15 @@ def delete_project(slug, with_folder):
     if found is None:
         return False, _("This project is not registered.")
     coord, root = found
-    if root and os.path.isfile(os.path.join(root, "coord", "watch.sh")):
+    script = os.path.join(root, "coord", "watch.sh") if root else ""
+    if script and os.path.isfile(script):
         for who in ["coordinateur"] + (child_names(coord) if coord else []):  # i18n-ok : identifiant (destinataire)
             stop_session(root, who)
-        run_script(["bash", os.path.join(root, "coord", "watch.sh"), "stop"], root, timeout=90)
+        run_script(["bash", script, "stop"], root, timeout=90)
+    elif script and sys.platform.startswith("linux"):
+        # Dossier disparu : plus de watch.sh pour retirer son unité systemd, service.sh le fait.
+        run_script(["bash", "-c", '. "$1" && svc_ok && svc_others "$2" ""', "helie", os.path.join(BIN, "service.sh"),
+                    script], HOME, timeout=90)
     try:
         with open(REGISTRY, encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -8520,6 +8526,13 @@ def main():
     global TOKEN
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     TOKEN = form_token()
+    # Le port d'abord : déjà pris, on s'arrête avec une ligne, sans avoir rien lancé (systemd relance sans fin).
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        sys.exit(_("The front cannot start: port %d is already in use.") % port)
     threading.Thread(target=slow_watch, daemon=True).start()
     sessions_recall()
     threading.Thread(target=sessions_worker, daemon=True).start()
@@ -8534,7 +8547,6 @@ def main():
     threading.Thread(target=usage_worker, daemon=True).start()
     threading.Thread(target=autoswitch_worker, daemon=True).start()
     threading.Thread(target=kb_worker, daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

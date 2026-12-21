@@ -25,10 +25,20 @@ if [ -f "$FRONT/config.env" ]; then
 fi
 # Messages in Helie's language, as in the coord scripts (i18n.sh next to this script; without it, in English).
 I18N_CATALOG="$BIN/locales/fr.json"
-# shellcheck source=/dev/null
-. "$BIN/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
-# shellcheck source=/dev/null
-. "$BIN/service.sh" 2>/dev/null || { svc_ok() { return 1; }; svc_linger_hint() { :; }; }  # systemd (Linux)
+# Tester avant de charger : sous « set -e », le bash 3.2 de macOS s'arrête sans rien dire sur « . » d'un fichier absent,
+# même suivi de « || » (mise à jour en cours, par exemple).
+if [ -r "$BIN/i18n.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$BIN/i18n.sh"
+else
+  t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+fi
+if [ -r "$BIN/service.sh" ]; then  # systemd (Linux)
+  # shellcheck source=/dev/null
+  . "$BIN/service.sh"
+else
+  svc_ok() { return 1; }; svc_unreachable() { return 1; }; svc_linger_hint() { :; }; svc_lock() { :; }
+fi
 PORT="${FRONT_PORT:-8765}"
 TS_PORT="${FRONT_TS_PORT:-8443}"
 USE_TS="${FRONT_TAILSCALE:-on}"
@@ -109,6 +119,7 @@ agent_foreign() {
   if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
   [ -f "$PLIST" ] && ! agent_ours
 }
+stuck() { own_data && svc_unreachable "$UNIT" "$BIN/front.sh"; }
 wait_answers() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if answers; then return 0; fi
@@ -335,7 +346,10 @@ publish() { # publie sur Tailscale si son port est libre ; échoue seulement si 
 
 show() {
   if answers; then t "Front running on this Mac: %s/" "$LOCAL"; else t "Front stopped."; fi
-  if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
+  if stuck; then t "Automatic restart: unknown, systemd is not answering."
+  elif agent_loaded && agent_ours; then t "Automatic restart: active."
+  elif [ "$(uname)" = "Linux" ] && ! svc_ok; then t "Automatic restart: not available here (no systemd --user)."
+  else t "Automatic restart: inactive."; fi
   if [ "$USE_TS" != "on" ]; then t "Tailscale publication turned off (FRONT_TAILSCALE)."; return; fi
   read -r state url < <(ts_info)
   case "$state" in
@@ -348,11 +362,23 @@ show() {
 }
 
 case "${1:-status}" in
+  start|stop|restart)
+    if stuck; then
+      t "systemd is not answering, so nothing was changed, although %s is registered. Run this again from a normal login (su - user)." "$SVC_DIR/$UNIT.service" >&2
+      exit 1
+    fi
+    svc_lock front
+    ;;
+esac
+
+case "${1:-status}" in
   run)
     # Mode au premier plan, pour le lancement à l'ouverture de session.
     echo $$ > "$PIDFILE"
     # Au démarrage du Mac, Tailscale peut ne pas être encore connecté : on réessaie quelques minutes.
     ( for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        # Front arrêté ou remplacé : la boucle finit avec lui (l'unité ne la tue pas, KillMode=process).
+        if ! kill -0 $$ 2>/dev/null || [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then break; fi
         if publish; then write_identity || true; break; fi
         sleep 20
       done ) &
@@ -416,7 +442,7 @@ try:
     os.setsid()
 except OSError:
     pass
-os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 &
+os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 9>&- &
       echo $! > "$PIDFILE"
       if ! wait_answers; then
         if other_account; then say_other_account; exit 1; fi

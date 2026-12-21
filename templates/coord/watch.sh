@@ -10,10 +10,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=/dev/null
 source coord/config.env
-# shellcheck source=/dev/null
-. "$ROOT/coord/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
-# shellcheck source=/dev/null
-. "$ROOT/coord/service.sh" 2>/dev/null || { svc_ok() { return 1; }; svc_linger_hint() { :; }; svc_keep_awake() { :; }; }
+# Tester avant de charger : sous « set -e », le bash 3.2 de macOS s'arrête sans rien dire sur « . » d'un fichier absent,
+# même suivi de « || » (mise à jour en cours, par exemple).
+if [ -r "$ROOT/coord/i18n.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$ROOT/coord/i18n.sh"
+else
+  t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+fi
+if [ -r "$ROOT/coord/service.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$ROOT/coord/service.sh"
+else
+  svc_ok() { return 1; }; svc_unreachable() { return 1; }; svc_linger_hint() { :; }; svc_keep_awake() { :; }
+  svc_lock() { :; }; svc_unlock() { :; }
+fi
 PIDFILE="$COORD_DIR/watch.pid"
 LOG="$COORD_DIR/watch.log"
 LABEL="com.claude-coord.watch.$(printf '%s' "${PROJECT_NAME:-projet}" | tr -c 'A-Za-z0-9._-' '-')"
@@ -56,6 +67,7 @@ agent_foreign() {
   if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
   [ -f "$PLIST" ] && ! agent_ours
 }
+stuck() { svc_unreachable "$UNIT" "$ROOT/coord/watch.sh"; }
 wait_running() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if running; then return 0; fi
@@ -102,8 +114,18 @@ try:
     os.setsid()
 except OSError:
     pass
-os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 &
+os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 9>&- &
 }
+
+case "${1:-start}" in
+  start|stop)
+    if stuck; then
+      t "systemd is not answering, so nothing was changed, although %s is registered. Run this again from a normal login (su - user)." "$SVC_DIR/$UNIT.service" >&2
+      exit 1
+    fi
+    svc_lock "watch-$UNIT"
+    ;;
+esac
 
 case "${1:-start}" in
   once)
@@ -127,6 +149,7 @@ case "${1:-start}" in
     done
     ;;
   start)
+    if svc_ok; then svc_others "$ROOT/coord/watch.sh" "$UNIT"; fi
     if agent_foreign; then
       t "Another project with the same name is already registered at startup: this one is started without registration." >&2
       t "Give it a distinct name (PROJECT_NAME in coord/config.env) to register it too." >&2
@@ -180,6 +203,7 @@ case "${1:-start}" in
       t "Supervisor started (PID %s)." "$!"
     fi
     t "Overview: %s" "$COORD_DIR/overview.html"
+    svc_unlock
     # Le front est commun à tous les projets : on le démarre s'il ne tourne pas, on ne l'arrête jamais d'ici.
     if [ "${FRONT:-on}" = "on" ] && [ -x "${FRONT_SH:-}" ]; then
       "$FRONT_SH" start || true  # il dit lui-même ce qu'il en est de la déconnexion (linger)
@@ -190,6 +214,7 @@ case "${1:-start}" in
   stop)
     WAS=0
     if running; then WAS=1; fi
+    if svc_ok; then svc_others "$ROOT/coord/watch.sh" "$UNIT"; fi
     if agent_ours; then
       if svc_ok; then
         svc_stop "$UNIT"
@@ -204,7 +229,10 @@ case "${1:-start}" in
     ;;
   status)
     if running; then t "Supervisor running (PID %s)." "$(cat "$PIDFILE")"; else t "Supervisor stopped."; fi
-    if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
+    if stuck; then t "Automatic restart: unknown, systemd is not answering."
+    elif agent_loaded && agent_ours; then t "Automatic restart: active."
+    elif [ "$(uname)" = "Linux" ] && ! svc_ok; then t "Automatic restart: not available here (no systemd --user)."
+    else t "Automatic restart: inactive."; fi
     ;;
   *)
     echo "usage: coord/watch.sh start | stop | status | once | run" >&2

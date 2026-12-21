@@ -4,7 +4,9 @@ installation, aucun front et aucune session ne peuvent être touchés."""
 import os
 import shutil
 import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -64,17 +66,134 @@ class UnitText(unittest.TestCase):
 
     def test_only_a_terminal_replaces_the_environment(self):
         short = "/usr/bin:/bin"
-        _unit, first = self.write(SSH_AUTH_SOCK="/run/user/1000/keyring/ssh")
+        # aucun des deux PATH ne trouve claude : le terminal remplace
+        before = os.path.dirname(shutil.which("python3")) + ":" + short
+        _unit, first = self.write(PATH=before, SSH_AUTH_SOCK="/run/user/1000/keyring/ssh")
         self.assertIn('Environment="SSH_AUTH_SOCK=/run/user/1000/keyring/ssh"', first)
         # relancé par le front ou par une unité : pas de terminal
-        _unit, again = self.write(PATH=os.environ["PATH"] + ":/short", INVOCATION_ID="x")
+        _unit, again = self.write(PATH=before + ":/short", INVOCATION_ID="x")
         self.assertEqual(again, first)
+        _unit, typed = self.write(stdin=self.terminal(), PATH=short)
+        self.assertIn('Environment="PATH=%s"' % short, typed)
+        self.assertNotIn("SSH_AUTH_SOCK", typed)
+
+    def terminal(self):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        _unit, typed = self.write(stdin=slave, PATH=short)
-        self.assertIn('Environment="PATH=%s"' % short, typed)
-        self.assertNotIn("SSH_AUTH_SOCK", typed)
+        return slave
+
+    def test_a_terminal_without_claude_keeps_the_environment(self):
+        bin_ = os.path.join(self.tmp, 'bin %h "q" \\z')
+        os.makedirs(bin_)
+        claude = os.path.join(bin_, "claude")
+        with open(claude, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(claude, 0o755)
+        python = os.path.dirname(shutil.which("python3"))
+        full = os.pathsep.join([bin_, python, "/usr/bin", "/bin"])
+        poor = os.pathsep.join([python, "/usr/bin", "/bin"])
+        if shutil.which("claude", path=poor):
+            self.skipTest("claude is installed next to python3")
+        _unit, first = self.write(PATH=full, HTTPS_PROXY="http://proxy:3128")
+        _unit, again = self.write(stdin=self.terminal(), PATH=poor)
+        self.assertEqual(again, first)
+
+    def test_a_script_that_is_gone_stops_the_unit_and_frees_it(self):
+        unit, _env = self.write()
+        self.assertIn('ExecCondition=/usr/bin/test -f "/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh"', unit.split("\n"))
+        here = os.path.join(self.tmp, "here.sh")
+        open(here, "w").close()
+        for script, code in ((here, 1), (here + ".gone", 0)):
+            with open(self.unit, "w", encoding="utf-8") as f:
+                f.write("# script: %s\n" % script)
+            self.assertEqual(sh('svc_names "$1" /elsewhere/run.sh', self.unit).returncode, code, script)
+
+
+class Unreachable(unittest.TestCase):
+    """« systemctl --user » muet alors que l'unité du projet est sur disque : rien n'est touché."""
+
+    def test_start_stop_restart_refuse(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-mute-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        coord = os.path.join(tmp, "coord")
+        units = os.path.join(tmp, ".config", "systemd", "user")
+        os.makedirs(coord)
+        os.makedirs(units)
+        shutil.copy(os.path.join(ROOT, "templates", "coord", "watch.sh"), coord)
+        shutil.copy(SERVICE, coord)
+        for name, body in (("uname", "echo Linux"), ("systemctl", "exit 1"), ("timeout", 'shift; exec "$@"'),
+                           ("nohup", 'touch "$HOME/launched"')):
+            path = os.path.join(tmp, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(path, 0o755)
+        with open(os.path.join(coord, "config.env"), "w", encoding="utf-8") as f:
+            f.write("PROJECT_NAME=p\nCOORD_DIR='%s'\nAUTOSTART=on\nFRONT=off\n" % tmp)
+        with open(os.path.join(units, "helie-watch-p.service"), "w", encoding="utf-8") as f:
+            f.write("# script: %s/watch.sh\n" % coord)
+        env = {"HOME": tmp, "PATH": tmp + os.pathsep + os.environ["PATH"]}
+
+        def watch(action):
+            return subprocess.run(["bash", os.path.join(coord, "watch.sh"), action], env=env, capture_output=True,
+                                  text=True, timeout=30, stdin=subprocess.DEVNULL)
+
+        for action in ("start", "stop"):
+            r = watch(action)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("systemd is not answering", r.stderr)
+        self.assertIn("unknown", watch("status").stdout)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "launched")))
+        self.assertTrue(os.path.exists(os.path.join(units, "helie-watch-p.service")))
+
+
+class PublishLoop(unittest.TestCase):
+    def test_ends_with_its_front(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-loop-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        shutil.copy(os.path.join(ROOT, "front.sh"), tmp)
+        calls = os.path.join(tmp, "calls")
+        with open(os.path.join(tmp, "front.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntime.sleep(60)\n")
+        # Tailscale jamais connecté : la boucle réessaie ; « sleep » raccourci pour ne pas attendre 20 s.
+        for name, body in (("tailscale", 'echo x >> "%s"; echo "{}"' % calls), ("sleep", "exec /bin/sleep 0.1")):
+            path = os.path.join(tmp, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(path, 0o755)
+        env = {"HOME": tmp, "HELIE_DATA": os.path.join(tmp, "data"), "PATH": tmp + os.pathsep + os.environ["PATH"]}
+        front = subprocess.Popen(["bash", os.path.join(tmp, "front.sh"), "run"], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(front.wait)
+        self.addCleanup(front.kill)
+
+        def count():
+            return len(read(calls)) if os.path.exists(calls) else 0
+
+        end = time.time() + 20
+        while count() < 4 and time.time() < end:
+            time.sleep(0.1)
+        self.assertGreaterEqual(count(), 4)  # tant que le front vit, elle réessaie
+        os.remove(os.path.join(tmp, "data", "front.pid"))  # arrêté ou remplacé
+        time.sleep(1.5)
+        before = count()
+        time.sleep(1)
+        self.assertEqual(count(), before)
+
+
+class TakenPort(unittest.TestCase):
+    def test_one_line(self):
+        tmp = tempfile.mkdtemp(prefix="helie-port-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            env = dict(os.environ, HOME=tmp, HELIE_DATA=os.path.join(tmp, "data"))
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "front.py"), str(s.getsockname()[1])], env=env,
+                               capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(len(r.stderr.strip().split("\n")), 1, r.stderr)
+        self.assertIn("port", r.stderr)
 
 
 class LingerHint(unittest.TestCase):
@@ -206,6 +325,21 @@ class RealUnit(unittest.TestCase):
         os.kill(second, signal.SIGKILL)
         third = self.settled(but=second)
         self.assert_session(session)
+
+        r = sh('svc_ok; svc_start "$1-old" "$3" "$4" && svc_others "$3" "$2" && ! svc_known "$1-old" && svc_live "$2"'
+               # l'ancienne a réécrit le fichier pid : on relance la nôtre pour qu'il la désigne
+               ' && svc_start "$2" "$3" "$4"',
+               self.unit, self.unit, self.script, self.log)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        third = self.settled()
+
+        os.rename(self.script, self.script + ".moved")
+        os.kill(third, signal.SIGKILL)
+        end = time.time() + 30
+        while sh('svc_ok; svc_live "$1"', self.unit).returncode == 0 and time.time() < end:
+            time.sleep(1)
+        self.assertEqual(self.systemctl("ActiveState"), "inactive")
+        self.assertEqual(sh('svc_ok; svc_ours "$1" /elsewhere/run.sh', self.unit).returncode, 0)
 
         r = sh('svc_ok; svc_stop "$1"; ! svc_known "$1" && [ ! -e "$SVC_DIR/$1.service" ]'
                ' && [ ! -e "$SVC_DIR/$1.service.d" ] && [ ! -e "$SVC_DIR/default.target.wants/$1.service" ]', self.unit)
