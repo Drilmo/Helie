@@ -51,7 +51,8 @@ class UnitText(unittest.TestCase):
                      "WantedBy=default.target"):
             self.assertIn(line, lines)
         self.assertLess(lines.index("StartLimitIntervalSec=0"), lines.index("[Service]"))
-        self.assertIn('ExecStart=/bin/bash "/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh" run', lines)
+        self.assertIn("ExecStart=/bin/sh -c 'test -f \"$$0\" || { sleep 30; exit 1; }; exec /bin/bash \"$$0\" run' "
+                      '"/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh"', lines)
         self.assertIn('StandardOutput=append:/x/a b %%h $HOME ${X} "q" é \\z/front.log', lines)
         self.assertIn("# script: /x/%s/front.sh" % ODD, lines)
 
@@ -111,10 +112,8 @@ class UnitText(unittest.TestCase):
         _unit, env = self.write(stdin=self.terminal(), PATH=poor)
         self.assertIn('Environment="PATH=%s:%s"' % (poor, local), env)
 
-    def test_a_script_that_is_gone_is_looked_for_slowly_and_frees_the_unit(self):
-        unit, _env = self.write()
-        self.assertIn("ExecCondition=/bin/sh -c 'test -f \"$$0\" || { sleep 30; exit 255; }' "
-                      '"/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh"', unit.split("\n"))
+    def test_a_script_that_is_gone_frees_the_unit(self):
+        self.write()
         here = os.path.join(self.tmp, "here.sh")
         open(here, "w").close()
         for script, code in ((here, 1), (here + ".gone", 0)):
@@ -211,6 +210,47 @@ class PublishLoop(unittest.TestCase):
         before = count()
         time.sleep(1)
         self.assertEqual(count(), before)
+
+
+class StopWhilePublishing(unittest.TestCase):
+    def test_a_stopped_front_is_not_left_published(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-publish-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        shutil.copy(os.path.join(ROOT, "front.sh"), tmp)
+        with open(os.path.join(tmp, "front.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntime.sleep(60)\n")
+        calls = os.path.join(tmp, "calls")
+        # Tailscale connecté, port libre, et « serve --bg » qui prend deux secondes
+        fake = """#!/bin/sh
+case "$1 $2" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"m.x.ts.net."}}' ;;
+  "serve status") echo '{}' ;;
+  "serve --bg") echo asked >> "%s"; sleep 2; echo published >> "%s" ;;
+  *) case "$*" in *off) echo off >> "%s" ;; esac ;;
+esac
+""" % (calls, calls, calls)
+        with open(os.path.join(tmp, "tailscale"), "w", encoding="utf-8") as f:
+            f.write(fake)
+        os.chmod(os.path.join(tmp, "tailscale"), 0o755)
+        env = {"HOME": tmp, "HELIE_DATA": os.path.join(tmp, "data"), "PATH": tmp + os.pathsep + os.environ["PATH"]}
+        front = subprocess.Popen(["bash", os.path.join(tmp, "front.sh"), "run"], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(front.wait)
+        self.addCleanup(front.kill)
+
+        def said():
+            return read(calls).split() if os.path.exists(calls) else []
+
+        end = time.time() + 20
+        while "asked" not in said() and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual(said(), ["asked"])
+        front.kill()
+        os.remove(os.path.join(tmp, "data", "front.pid"))  # ce que fait « stop »
+        end = time.time() + 20
+        while "off" not in said() and time.time() < end:
+            time.sleep(0.1)
+        self.assertEqual(said(), ["asked", "published", "off"])
 
 
 class MissingFiles(unittest.TestCase):
@@ -402,8 +442,9 @@ class RealUnit(unittest.TestCase):
         os.rename(self.script, self.script + ".moved")
         os.kill(third, signal.SIGKILL)
         time.sleep(8)
-        self.assertEqual(self.systemctl("ActiveState"), "activating")
-        self.assertEqual(int(self.systemctl("MainPID") or 0), 0)
+        self.assertIn(self.systemctl("ActiveState"), ("active", "activating"))
+        self.assertEqual(self.number("front.pid"), third)  # rien n'a démarré
+        self.assertLess(int(self.systemctl("NRestarts")), 8)
         self.assertEqual(sh('svc_ok; svc_ours "$1" /elsewhere/run.sh', self.unit).returncode, 0)
         os.rename(self.script + ".moved", self.script)
         third = self.settled(but=third)

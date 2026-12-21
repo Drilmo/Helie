@@ -89,10 +89,8 @@ Description=Helie
 StartLimitIntervalSec=0
 
 [Service]
-# The script is not there (project moved, disk not mounted yet): look again every 30 seconds. 255 counts as a failure,
-# so Restart= applies; any other code would stop the unit for good.
-ExecCondition=/bin/sh -c 'test -f "$$0" || { sleep 30; exit 255; }' %s
-ExecStart=/bin/bash %s run
+# The script is not there (project moved, disk not mounted yet): wait before the next try instead of failing at once.
+ExecStart=/bin/sh -c 'test -f "$$0" || { sleep 30; exit 1; }; exec /bin/bash "$$0" run' %s
 Environment=LANG=C.UTF-8 PYTHONIOENCODING=utf-8
 # Do not remove: a restart must not kill your Claude sessions, which live in this unit's cgroup.
 KillMode=process
@@ -104,7 +102,7 @@ StandardError=append:%s
 
 [Install]
 WantedBy=default.target
-""" % (script, quoted(script).replace("$", "$$"), quoted(script).replace("$", "$$"), percent(log), percent(log)), 0o644)
+""" % (script, quoted(script).replace("$", "$$"), percent(log), percent(log)), 0o644)
 
 
 def finds_claude(path):
@@ -178,6 +176,7 @@ svc_stop() {
   if [ -n "$file" ]; then rm -rf "$file" "$file.d"; fi
   svc_forget "$1"
   systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user reset-failed "$1.service" 2>/dev/null || true
 }
 # Sans « linger », systemd arrête à la déconnexion tout ce qui tourne pour le compte. Sur un bureau, c'est ce que
 # fait aussi macOS : on ne le dit qu'à qui est venu par SSH, et on ne l'active jamais à sa place.

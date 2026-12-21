@@ -172,9 +172,9 @@ La prise en charge de Linux est récente : attends-toi à des défauts, et signa
 - Installe Helie avec `uv tool install helie` ou `pipx install helie`, jamais avec `pip` sur un Ubuntu ou un Debian
   récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, lance `pipx ensurepath` (avec pipx) ou
   `uv tool update-shell` (avec uv), puis ouvre un nouveau terminal.
-- Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : règle `FRONT_PORT` dans
-  `~/.claude-coord/_front/config.env`, lance `helie refresh` (il interdit ce port à tes sessions), puis
-  `helie front start`.
+- Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : lance `helie front stop`,
+  règle `FRONT_PORT` dans `~/.claude-coord/_front/config.env`, puis lance `helie refresh` (il interdit ce port à tes
+  sessions) et `helie front start`.
 - Absents sous Linux : la dictée et les notifications iMessage.
 - Le redémarrage automatique passe par `systemd --user` (systemd 240 ou plus) : le front et le superviseur de chaque
   projet reviennent après une panne et à ta prochaine connexion. Sans lui (conteneur, WSL sans systemd, OpenRC), ils
@@ -286,6 +286,9 @@ sur macOS et Linux, tous deux retirent leur inscription au démarrage.
 2. Retire la commande : `uv tool uninstall helie` (ou `pipx uninstall helie`).
 3. Supprime ce que tu ne veux plus : `<projet>/coord/`, les agents et le workflow de `.claude/`, et `~/.claude-coord/`
    (il contient tes plans, ta mémoire et tes connaissances).
+
+Pour retirer un seul projet, supprime-le depuis sa page dans le front : cela arrête aussi son superviseur, qui sinon
+continue de chercher le dossier du projet.
 
 ## Sécurité
 

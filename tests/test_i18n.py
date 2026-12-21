@@ -247,6 +247,7 @@ class Computer(unittest.TestCase):
         alone = ("iMessage", "Messages", "MacParakeet", "macparakeet", "AppleScript", "macOS", "brew", "keychain")
         with open(os.path.join(ROOT, "locales", "fr.json"), encoding="utf-8") as f:
             texts = json.load(f)
+        self.assertEqual([k for k in texts if "Finder" in k], [])
         self.assertEqual([k for k in texts if "Mac" in k.split() + k.replace("'", " ").replace(".", " ").split()
                           and not any(w in k for w in alone)], [])
 

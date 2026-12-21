@@ -697,9 +697,10 @@ Bash(coord/relaunch-child.sh *)'
 # sessions n'y touchent pas. Ni à son dossier, où arrivent tes réponses, ni à son port local.
 FRONT_PORT_NOW=""
 if [ -f "$FRONT_DIR/config.env" ]; then
-  FRONT_PORT_NOW="$(sed -n "s/^FRONT_PORT='\\([0-9]*\\)'.*/\\1/p" "$FRONT_DIR/config.env" | sed -n '1p')"
+  # Lu comme front.sh le lit (guillemets libres, la dernière ligne l'emporte) : sinon on interdirait un autre port.
+  FRONT_PORT_NOW="$(set +eu; unset FRONT_PORT; . "$FRONT_DIR/config.env" >/dev/null 2>&1; echo "${FRONT_PORT:-}")"
 fi
-FRONT_PORT_NOW="${FRONT_PORT_NOW:-8765}"
+case "$FRONT_PORT_NOW" in ''|*[!0-9]*) FRONT_PORT_NOW=8765 ;; esac
 FRONT_DENY="Read(/$FRONT_DIR/**)
 Edit(/$FRONT_DIR/**)
 Bash(*$FRONT_DIR*)

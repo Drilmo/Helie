@@ -253,7 +253,8 @@ sys.exit(1)
 __PY__
 }
 say_other_account() {
-  t "Port %s serves the front of another account on this computer. Write this line in %s/config.env, in place of the FRONT_PORT line, run helie refresh (it forbids the new port to your sessions), then start again: %s" "$PORT" "$FRONT" "FRONT_PORT='$(free_port)'" >&2
+  # D'abord « stop » : il retire la publication Tailscale de l'ancien port, qui mènerait sinon au front de l'autre compte.
+  t "Port %s serves the front of another account on this computer. Run helie front stop, write %s in %s/config.env in place of the FRONT_PORT line, then run helie refresh (it forbids the new port to your sessions) and helie front start." "$PORT" "FRONT_PORT='$(free_port)'" "$FRONT" >&2
 }
 
 ts_info() { # affiche « <état> <adresse> » ; état : absent, hors-ligne, libre, nous, autre
@@ -340,7 +341,9 @@ publish() { # publie sur Tailscale si son port est libre ; échoue seulement si 
   if [ "$USE_TS" != "on" ] || [ -z "$TS" ]; then return 0; fi
   read -r state _url < <(ts_info)
   case "$state" in
-    libre)      if [ "${1:-}" != "run" ] || still_ours; then ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true; fi ;;
+    libre)      if [ "${1:-}" != "run" ] || still_ours; then ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true; fi
+                # « stop » passé pendant ce temps (il efface front.pid) : la publication mènerait à un port libre.
+                if [ "${1:-}" = "run" ] && [ ! -f "$PIDFILE" ]; then ts_run serve --https="$TS_PORT" off || true; fi ;;
     hors-ligne) return 1 ;;
   esac
   return 0
@@ -448,7 +451,7 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
       echo $! > "$PIDFILE"
       if ! wait_answers; then
         if other_account; then say_other_account; exit 1; fi
-        t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env." "$PORT" "$LOG" "$FRONT" >&2
+        t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env, then run helie refresh." "$PORT" "$LOG" "$FRONT" >&2
         exit 1
       fi
     fi
@@ -478,6 +481,9 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
         rm -f "$PLIST"
       fi
     fi
+    # Avant de regarder Tailscale : une publication en cours (voir publish run) sait alors qu'elle doit se retirer.
+    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+    rm -f "$PIDFILE"
     if [ -n "$TS" ]; then
       read -r state _url < <(ts_info)
       if [ "$state" = "nous" ]; then
@@ -488,8 +494,6 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
     if [ -f "$BIN/autoswitch.py" ] && python3 "$BIN/autoswitch.py" stop; then
       t "Automatic switching stopped (it resumes at the next start of the front if it is turned on)."
     fi
-    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
-    rm -f "$PIDFILE"
     t "Front stopped. It won't start again by itself."
     ;;
   status|url)

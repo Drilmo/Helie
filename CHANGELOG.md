@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The loop that publishes the front on Tailscale ends with its front: it can no longer publish a stopped front.
 - The front says in one line that its port is taken.
+- `helie refresh` forbids the front's port to your sessions however `FRONT_PORT` is written in `config.env` (without
+  quotes, it was missed).
 - A stale pid file no longer gets an unrelated program killed, or taken for the front or the supervisor.
 - Two passes of the supervisor never run at the same time.
 - Installed files are replaced in one step, even when `/tmp` is another file system: a session never reads a script

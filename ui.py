@@ -6625,7 +6625,7 @@ def sort_page(slug, scan, token, glob, note=""):
            '<p class="intro">%s</p>'
            % _("Besides their reports, the children leave in the artifacts logs, raw measurements, temporary folders and exact "
                "copies. What you tick goes to the project trash, on the computer: nothing is deleted, you can put it back from the "
-               "Finder, and search no longer sees it.")]
+               "folder, and search no longer sees it.")]
     if note:
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
     groups = scan.get("groups") or []
