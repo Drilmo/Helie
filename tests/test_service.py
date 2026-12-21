@@ -181,6 +181,36 @@ class PublishLoop(unittest.TestCase):
         self.assertEqual(count(), before)
 
 
+class MissingFiles(unittest.TestCase):
+    def test_front_sh_goes_on_without_its_neighbours(self):
+        # bash 3.2 (macOS) s'arrêtait sans rien dire sur « . » d'un fichier absent, sous « set -e ».
+        tmp = tempfile.mkdtemp(prefix="helie-alone-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        shutil.copy(os.path.join(ROOT, "front.sh"), tmp)
+        env = {"HOME": tmp, "HELIE_DATA": os.path.join(tmp, "data"), "PATH": os.environ["PATH"]}
+        r = subprocess.run(["bash", os.path.join(tmp, "front.sh"), "forget", "p"], env=env, capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("removed from the front", r.stdout)
+
+
+class DeletedProject(unittest.TestCase):
+    def test_its_unit_is_removed_too(self):
+        tmp = tempfile.mkdtemp(prefix="helie-deleted-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        data = os.path.join(tmp, "data")
+        os.makedirs(data)
+        root = os.path.join(tmp, "gone")
+        with open(os.path.join(data, "projects.tsv"), "w", encoding="utf-8") as f:
+            f.write("p\t\t%s\n" % root)
+        code = ("import sys, front\ncalls = []\nfront.run_script = lambda cmd, *a, **k: calls.append(cmd) or (0, '')\n"
+                "front.sessions = lambda **k: None\nsys.platform = 'linux'\nfront.delete_project('p', False)\n"
+                "print(calls[0][-1])\n")
+        env = dict(os.environ, HOME=tmp, HELIE_DATA=data, PYTHONPATH=ROOT)
+        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), os.path.join(root, "coord", "watch.sh"), r.stderr)
+
+
 class TakenPort(unittest.TestCase):
     def test_one_line(self):
         tmp = tempfile.mkdtemp(prefix="helie-port-")
