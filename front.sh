@@ -334,11 +334,13 @@ os.replace(tmp, path)
 __PY__
 }
 
+still_ours() { kill -0 $$ 2>/dev/null && [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ]; }  # pour « run » : le front vit
 publish() { # publie sur Tailscale si son port est libre ; échoue seulement si Tailscale n'est pas encore connecté
+  # publish run : sauf si le front de ce « run » s'est arrêté pendant que Tailscale répondait
   if [ "$USE_TS" != "on" ] || [ -z "$TS" ]; then return 0; fi
   read -r state _url < <(ts_info)
   case "$state" in
-    libre)      ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true ;;
+    libre)      if [ "${1:-}" != "run" ] || still_ours; then ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true; fi ;;
     hors-ligne) return 1 ;;
   esac
   return 0
@@ -367,7 +369,7 @@ case "${1:-status}" in
       t "systemd is not answering, so nothing was changed, although %s is registered. Run this again from a normal login (su - user)." "$SVC_DIR/$UNIT.service" >&2
       exit 1
     fi
-    svc_lock front
+    svc_lock "$UNIT"
     ;;
 esac
 
@@ -378,8 +380,8 @@ case "${1:-status}" in
     # Au démarrage du Mac, Tailscale peut ne pas être encore connecté : on réessaie quelques minutes.
     ( for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
         # Front arrêté ou remplacé : la boucle finit avec lui (l'unité ne la tue pas, KillMode=process).
-        if ! kill -0 $$ 2>/dev/null || [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then break; fi
-        if publish; then write_identity || true; break; fi
+        if ! still_ours; then break; fi
+        if publish run; then write_identity || true; break; fi
         sleep 20
       done ) &
     exec python3 "$BIN/front.py" "$PORT"

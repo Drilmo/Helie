@@ -123,7 +123,7 @@ case "${1:-start}" in
       t "systemd is not answering, so nothing was changed, although %s is registered. Run this again from a normal login (su - user)." "$SVC_DIR/$UNIT.service" >&2
       exit 1
     fi
-    svc_lock "watch-$UNIT"
+    svc_lock "$UNIT"
     ;;
 esac
 
@@ -213,7 +213,7 @@ case "${1:-start}" in
     ;;
   stop)
     WAS=0
-    if running; then WAS=1; fi
+    if running || { svc_ok && agent_ours && agent_loaded; }; then WAS=1; fi  # unité d'un projet déplacé : son pid ment
     if svc_ok; then svc_others "$ROOT/coord/watch.sh" "$UNIT"; fi
     if agent_ours; then
       if svc_ok; then

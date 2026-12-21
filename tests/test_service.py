@@ -99,9 +99,22 @@ class UnitText(unittest.TestCase):
         _unit, again = self.write(stdin=self.terminal(), PATH=poor)
         self.assertEqual(again, first)
 
-    def test_a_script_that_is_gone_stops_the_unit_and_frees_it(self):
+    def test_claude_in_its_usual_folder_is_added_to_the_path(self):
+        local = os.path.join(self.tmp, ".local", "bin")
+        os.makedirs(local)
+        with open(os.path.join(local, "claude"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(local, "claude"), 0o755)
+        poor = os.pathsep.join([os.path.dirname(shutil.which("python3")), "/usr/bin", "/bin"])
+        if shutil.which("claude", path=poor):
+            self.skipTest("claude is installed next to python3")
+        _unit, env = self.write(stdin=self.terminal(), PATH=poor)
+        self.assertIn('Environment="PATH=%s:%s"' % (poor, local), env)
+
+    def test_a_script_that_is_gone_is_looked_for_slowly_and_frees_the_unit(self):
         unit, _env = self.write()
-        self.assertIn('ExecCondition=/usr/bin/test -f "/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh"', unit.split("\n"))
+        self.assertIn("ExecCondition=/bin/sh -c 'test -f \"$$0\" || { sleep 30; exit 255; }' "
+                      '"/x/a b %%h $$HOME $${X} \\"q\\" é \\\\z/front.sh"', unit.split("\n"))
         here = os.path.join(self.tmp, "here.sh")
         open(here, "w").close()
         for script, code in ((here, 1), (here + ".gone", 0)):
@@ -132,7 +145,7 @@ class Unreachable(unittest.TestCase):
             f.write("PROJECT_NAME=p\nCOORD_DIR='%s'\nAUTOSTART=on\nFRONT=off\n" % tmp)
         with open(os.path.join(units, "helie-watch-p.service"), "w", encoding="utf-8") as f:
             f.write("# script: %s/watch.sh\n" % coord)
-        env = {"HOME": tmp, "PATH": tmp + os.pathsep + os.environ["PATH"]}
+        env = {"HOME": tmp, "PATH": tmp + os.pathsep + os.environ["PATH"], "SVC_BOOTED": tmp}
 
         def watch(action):
             return subprocess.run(["bash", os.path.join(coord, "watch.sh"), action], env=env, capture_output=True,
@@ -145,6 +158,25 @@ class Unreachable(unittest.TestCase):
         self.assertIn("unknown", watch("status").stdout)
         self.assertFalse(os.path.exists(os.path.join(tmp, "launched")))
         self.assertTrue(os.path.exists(os.path.join(units, "helie-watch-p.service")))
+        env["SVC_BOOTED"] = os.path.join(tmp, "none")  # systemd ne dirige pas cette machine : lancement simple
+        r = watch("stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class Lock(unittest.TestCase):
+    def test_a_lock_that_cannot_be_taken_stops_nothing(self):
+        tmp = tempfile.mkdtemp(prefix="helie-lock-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for name in ("flock", "timeout"):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(tmp, name), 0o755)
+        env = {"HOME": tmp, "PATH": tmp + os.pathsep + os.environ["PATH"]}
+        for folder in (os.path.join(tmp, "missing"), tmp, ""):
+            r = sh('set -euo pipefail; SVC_OK=yes; XDG_RUNTIME_DIR="$1"; svc_lock u; echo on; echo seen >&2; svc_unlock',
+                   folder, env=env)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "on\n", "seen\n"), folder)
+        self.assertTrue(os.path.exists(os.path.join(tmp, "u.lock")))
 
 
 class PublishLoop(unittest.TestCase):
@@ -363,13 +395,19 @@ class RealUnit(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         third = self.settled()
 
+        # script absent (projet déplacé, disque pas encore monté) : l'unité attend sans boucler, et revient avec lui
+        r = sh('svc_ok; sed -i "s/sleep 30/sleep 2/;s/^RestartSec=.*/RestartSec=1/" "$SVC_DIR/$1.service"'
+               ' && systemctl --user daemon-reload', self.unit)
+        self.assertEqual(r.returncode, 0, r.stderr)
         os.rename(self.script, self.script + ".moved")
         os.kill(third, signal.SIGKILL)
-        end = time.time() + 30
-        while sh('svc_ok; svc_live "$1"', self.unit).returncode == 0 and time.time() < end:
-            time.sleep(1)
-        self.assertEqual(self.systemctl("ActiveState"), "inactive")
+        time.sleep(8)
+        self.assertEqual(self.systemctl("ActiveState"), "activating")
+        self.assertEqual(int(self.systemctl("MainPID") or 0), 0)
         self.assertEqual(sh('svc_ok; svc_ours "$1" /elsewhere/run.sh', self.unit).returncode, 0)
+        os.rename(self.script + ".moved", self.script)
+        third = self.settled(but=third)
+        self.assert_session(session)
 
         r = sh('svc_ok; svc_stop "$1"; ! svc_known "$1" && [ ! -e "$SVC_DIR/$1.service" ]'
                ' && [ ! -e "$SVC_DIR/$1.service.d" ] && [ ! -e "$SVC_DIR/default.target.wants/$1.service" ]', self.unit)

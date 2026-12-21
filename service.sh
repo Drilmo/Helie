@@ -41,15 +41,19 @@ svc_ours() {
   file="$(svc_file "$1")"
   [ -f "$file" ] && svc_names "$file" "$2"
 }
-# Alors on ne touche à rien : une instance simple lancée à côté de l'unité ferait doublon.
-svc_unreachable() { [ "$(uname)" = "Linux" ] && ! svc_ok && svc_names "$SVC_DIR/$1.service" "$2"; }
+# Alors on ne touche à rien : une instance simple lancée à côté de l'unité ferait doublon. Sauf si systemd ne dirige
+# pas cette machine (conteneur, WSL sans systemd) : aucune unité ne peut y tourner. (SVC_BOOTED : pour les tests.)
+svc_unreachable() {
+  [ "$(uname)" = "Linux" ] && [ -d "${SVC_BOOTED:-/run/systemd/system}" ] && ! svc_ok && svc_names "$SVC_DIR/$1.service" "$2"
+}
 svc_live() {
   case "$(systemctl --user is-active "$1.service" 2>/dev/null || true)" in active|activating|reloading) return 0 ;; esac
   return 1
 }
 # L'unité, et à part son environnement (un « drop-in ») : PATH, proxy, certificats, agent SSH et langue du terminal.
-# Ce second fichier n'est récrit que depuis un terminal (et jamais pour perdre claude, plus bas) : relancé par le front ou par une unité, ce script n'a
-# qu'un environnement appauvri, qui ne doit pas remplacer celui retenu. Il peut contenir le mot de passe d'un proxy.
+# Ce second fichier n'est récrit que depuis un terminal (et jamais pour perdre claude, plus bas) : relancé par le
+# front ou par une unité, ce script n'a qu'un environnement appauvri, qui ne doit pas remplacer celui retenu. Il peut
+# contenir le mot de passe d'un proxy.
 svc_write() { # svc_write <unité> <script> <journal>
   local typed=0
   if [ -t 0 ]; then typed=1; fi
@@ -85,8 +89,9 @@ Description=Helie
 StartLimitIntervalSec=0
 
 [Service]
-# The script is gone (project moved or deleted): the unit stops instead of failing every few seconds.
-ExecCondition=/usr/bin/test -f %s
+# The script is not there (project moved, disk not mounted yet): look again every 30 seconds. 255 counts as a failure,
+# so Restart= applies; any other code would stop the unit for good.
+ExecCondition=/bin/sh -c 'test -f "$$0" || { sleep 30; exit 255; }' %s
 ExecStart=/bin/bash %s run
 Environment=LANG=C.UTF-8 PYTHONIOENCODING=utf-8
 # Do not remove: a restart must not kill your Claude sessions, which live in this unit's cgroup.
@@ -123,8 +128,11 @@ if not os.path.exists(env) or (typed == "1" and (finds_claude(os.environ.get("PA
     names = ["PATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
              "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSH_AUTH_SOCK", "LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES"]
     lines = ["[Service]"]
+    local = os.path.expanduser("~/.local/bin")  # l'installeur de Claude Code le pose là ; « ssh hôte commande » l'ignore
     for name in names:
         value = os.environ.get(name, "")
+        if name == "PATH" and not finds_claude(value) and finds_claude(local):
+            value += os.pathsep + local
         if not value or "\n" in value:
             continue
         # L'agent SSH du bureau dure autant que la session ; celui d'une connexion SSH (dans /tmp) disparaît avec elle.
@@ -154,12 +162,12 @@ svc_others() { # svc_others <script> <unité à garder>
   done
 }
 # Un seul start, stop ou restart à la fois : sinon deux « start » se croisent et le perdant retire l'unité de
-# l'autre. Tenu par le descripteur 9 jusqu'à la fin du script : à fermer (9>&-) pour ce qu'on lance à part.
-svc_lock() { # svc_lock <nom>
-  if svc_ok && command -v flock >/dev/null 2>&1 && mkdir -p "$SVC_DIR"; then
-    exec 9>"$SVC_DIR/.helie-$1.lock"
-    flock -w 60 9 || true
-  fi
+# l'autre. Tenu par le descripteur 9 jusqu'à la fin du script : à fermer (9>&-) pour ce qu'on lance à part. Sans
+# verrou possible, on continue sans lui.
+svc_lock() { # svc_lock <unité>
+  svc_ok && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock >/dev/null 2>&1 || return 0
+  { exec 9>"$XDG_RUNTIME_DIR/$1.lock"; } 2>/dev/null || return 0
+  flock -w 60 9 || true
 }
 svc_unlock() { exec 9>&-; }
 svc_start() { svc_refresh "$1" "$2" "$3" && systemctl --user restart "$1.service" 2>/dev/null; }

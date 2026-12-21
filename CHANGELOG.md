@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Linux, in beta: `helie init`, `helie refresh` and the front run on Linux, and on Windows through WSL. "Linux (beta)" in
   the README says what differs.
+- Linux with systemd: the front and each project's supervisor start again after a crash and when you log in, as
+  `systemd --user` units, and the supervisor asks the system not to sleep. Restarting or updating Helie does not stop
+  your Claude sessions. `stop` removes the units.
 - `helie front open` says when the front is stopped. Over SSH, it prints the command that opens the front from your own
   computer.
 - `coord/start-coordinator.sh` says when the coordinator did not start, or when Claude Code does not seem to be signed in.
@@ -24,6 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The loop that publishes the front on Tailscale ends with its front: it can no longer publish a stopped front.
+- The front says in one line that its port is taken.
 - A stale pid file no longer gets an unrelated program killed, or taken for the front or the supervisor.
 - Two passes of the supervisor never run at the same time.
 - Installed files are replaced in one step, even when `/tmp` is another file system: a session never reads a script
