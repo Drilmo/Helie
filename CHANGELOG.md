@@ -7,6 +7,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Linux, in beta: `helie init`, `helie refresh` and the front run on Linux, and on Windows through WSL. "Linux (beta)" in
+  the README says what differs.
+- `helie front open` says when the front is stopped. Over SSH, it prints the command that opens the front from your own
+  computer.
+- `coord/start-coordinator.sh` says when the coordinator did not start, or when Claude Code does not seem to be signed in.
+- A PDF left out of the search because `pdftotext` was missing is read once that tool is installed.
+
+### Security
+
+- Linux, computer shared by several accounts: the front refuses connections from the other accounts. macOS is not
+  protected yet.
+- `~/.claude-coord` can be read by your account only.
+
 ### Fixed
 
 - A stale pid file no longer gets an unrelated program killed, or taken for the front or the supervisor.

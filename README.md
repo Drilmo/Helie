@@ -174,7 +174,8 @@ Linux support is new: expect rough edges, and please report them.
   which refuses it. If `helie` or `claude` is then not found, run `pipx ensurepath` (with pipx) or
   `uv tool update-shell` (with uv), then open a new terminal.
 - On a machine shared by several accounts, each account needs its own front port: set `FRONT_PORT` in
-  `~/.claude-coord/_front/config.env`.
+  `~/.claude-coord/_front/config.env`, run `helie refresh` (it forbids that port to your sessions), then
+  `helie front start`.
 - Not available on Linux: dictation and iMessage notifications. Not yet: automatic restart and sleep prevention, so
   start the front and the supervisor again after a restart of the computer (`coord/start-coordinator.sh`), and keep
   the computer from sleeping yourself.

@@ -173,7 +173,8 @@ La prise en charge de Linux est récente : attends-toi à des défauts, et signa
   récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, lance `pipx ensurepath` (avec pipx) ou
   `uv tool update-shell` (avec uv), puis ouvre un nouveau terminal.
 - Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : règle `FRONT_PORT` dans
-  `~/.claude-coord/_front/config.env`.
+  `~/.claude-coord/_front/config.env`, lance `helie refresh` (il interdit ce port à tes sessions), puis
+  `helie front start`.
 - Absents sous Linux : la dictée et les notifications iMessage. Pas encore là : le redémarrage automatique et le
   blocage de la mise en veille. Après un redémarrage de l'ordinateur, relance donc le front et le superviseur
   (`coord/start-coordinator.sh`), et empêche toi-même la mise en veille.

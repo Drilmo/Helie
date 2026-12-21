@@ -20,6 +20,9 @@ the report stays private. Describe what happens, how to reproduce it and what yo
   refused. On WSL, a connection that Linux cannot attribute to any account (Windows with mirrored networking) is
   accepted. When Linux's table of connections cannot be read, the connection is refused; only on a system that has no
   such table at all (no `/proc/net/tcp`) are connections accepted without this check.
+- The front cannot tell you from a relay you run yourself: on a shared computer, do not forward its port to another
+  local port (`socat`, a development server, `ssh -L` towards this same computer, a published container port). Every
+  account could reach that port, and would be taken for you.
 - Shared computer, macOS: **not protected yet**. Any account with an open session can read the front and act as you.
   Do not run the front on a Mac shared by several open sessions.
 - Tailscale identifies a computer, not a user account: another account of your computer that opens the published

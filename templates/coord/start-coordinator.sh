@@ -37,8 +37,10 @@ note_launch() { printf '%s %s %s\n' "$MODEL" "$EFFORT" "$MODE" > "$COORD_DIR/COO
 
 # Lancée mais sans compte, la session répondrait « Not logged in » : le dire. Toute autre réponse : rien.
 warn_signed_out() {
-  case "$(claude auth status </dev/null 2>/dev/null || true)" in
-    *'"loggedIn": false'*) t "Claude Code is not signed in: open claude in a terminal and sign in." >&2 ;;
+  # Dix secondes au plus (python3 : macOS n'a pas « timeout ») : la session est déjà lancée.
+  case "$(python3 -c 'import subprocess
+print(subprocess.run(["claude", "auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).stdout.decode())' 2>/dev/null || true)" in
+    *'"loggedIn": false'*) t "Claude Code does not seem to be signed in: open claude in a terminal and sign in." >&2 ;;
   esac
 }
 

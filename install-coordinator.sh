@@ -179,6 +179,10 @@ for helie_tool in git python3 awk; do
     exit 1
   fi
 done
+if ! python3 -I -c pass; then  # pyenv dont la version demandée manque, par exemple : il a dit pourquoi lui-même
+  t "The command 'python3' does not work here (see above): repair it, then run this again." >&2
+  exit 1
+fi
 
 USER_LEVEL=0
 if [ "${1:-}" = "--user" ]; then USER_LEVEL=1; fi
@@ -408,15 +412,19 @@ render() { # remplace les réglages du profil dans le texte lu sur stdin
 }
 
 same_settings() { # same_settings <a> <b> : vrai si deux réglages ne diffèrent que par l'ordre des règles et par ce
-  # qui reste de l'ancien nom d'Helie (Orbite), gardé exprès pour les sessions lancées avant (voir merge_settings)
-  python3 - "$1" "$2" <<'__PY__' 2>/dev/null
-import json, sys
+  # qui reste de l'ancien nom d'Helie (Orbite), gardé exprès pour les sessions lancées avant (voir merge_settings), ou
+  # d'un ancien FRONT_PORT
+  FRONT_DENY_LIST="$FRONT_DENY" python3 - "$1" "$2" <<'__PY__' 2>/dev/null
+import json, os, re, sys
+def left_over(rule):
+    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
+                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
 def rules(path):
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
     for key in ("allow", "deny"):
         if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if r != "mcp__orbite__plan")
+            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
     if isinstance(doc.get("allowedMcpServers"), list):
         doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
     return doc
@@ -497,7 +505,7 @@ merge_settings() { # merge_settings <fichier> [règles] : complète un fichier d
   local said
   said="$(mktemp)"
   FRONT_DENY_LIST="$FRONT_DENY" TOOL_ALLOW_LIST="${2:-}" python3 - "$1" "$1.new" "$said" <<'__PY__' || true
-import json, os, sys
+import json, os, re, sys
 cur_path, new_path = sys.argv[1], sys.argv[2]
 try:
     with open(cur_path, encoding="utf-8") as f:
@@ -546,11 +554,14 @@ if changed:
         f.write("\n")
     with open(sys.argv[3], "w", encoding="utf-8") as f:  # le bash affiche le message, dans la langue d'Helie
         f.write(cur_path)
+def left_over(rule):  # même règle que same_settings
+    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
+                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
 def rules(doc):  # l'ordre des règles ne compte pas, ni ce qui reste de l'ancien nom d'Helie (gardé plus haut)
     doc = json.loads(json.dumps(doc))
     for key in ("allow", "deny"):
         if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if r != "mcp__orbite__plan")
+            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
     if isinstance(doc.get("allowedMcpServers"), list):
         doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
     return doc

@@ -102,12 +102,12 @@ class Command(unittest.TestCase):
 
     def test_front_state(self):
         class Answer(http.server.BaseHTTPRequestHandler):
-            code, mark = 200, True
+            code, mark = 200, "X-Coord-Front"
 
             def do_GET(self):
                 self.send_response(self.code)
                 if self.mark:
-                    self.send_header("X-Coord-Front", "1")
+                    self.send_header(self.mark, "1")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -118,8 +118,10 @@ class Command(unittest.TestCase):
         port = server.server_address[1]
         try:
             self.assertEqual(cli.front_state(port), "ours")
-            Answer.code, Answer.mark = 403, False
+            Answer.code, Answer.mark = 403, "X-Coord-Other"
             self.assertEqual(cli.front_state(port), "other")
+            Answer.mark = ""  # un autre programme qui refuse
+            self.assertEqual(cli.front_state(port), "stopped")
         finally:
             server.shutdown()
             server.server_close()
@@ -277,10 +279,10 @@ class Installed(unittest.TestCase):
                 'auth) echo \'{ "loggedIn": %s }\'; exit 1 ;; *) exit 1 ;; esac')
         r, noted = self.start(fake % "false")
         self.assertEqual((r.returncode, noted), (0, True), r.stdout + r.stderr)
-        self.assertIn("not signed in", r.stderr)
+        self.assertIn("not seem to be signed in", r.stderr)
         self.assertIn("To talk to it", r.stdout)
         r, _noted = self.start(fake % "true")
-        self.assertNotIn("not signed in", r.stderr)
+        self.assertNotIn("signed in", r.stderr)
 
     def test_status_says_when_gh_is_missing_or_fails(self):
         r = self.install()
@@ -341,9 +343,13 @@ class Installed(unittest.TestCase):
         self.assertNotIn("updated:", r.stdout)
 
     def test_front_of_another_account_holds_the_port(self):
+        marked = [True]
+
         class Refuse(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(403)
+                if marked:
+                    self.send_header("X-Coord-Other", "1")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -357,11 +363,42 @@ class Installed(unittest.TestCase):
         os.makedirs(data)
         with open(os.path.join(data, "config.env"), "w", encoding="utf-8") as f:
             f.write("FRONT_PORT='%d'\nFRONT_TAILSCALE='off'\nFRONT_AUTOSTART='off'\n" % server.server_address[1])
-        r = subprocess.run(["bash", os.path.join(ROOT, "front.sh"), "start"], env=dict(self.env, HELIE_DATA=data),
-                           capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("another account", r.stderr)
-        self.assertRegex(r.stderr, r"FRONT_PORT='\d+'")
+
+        def start():
+            r = subprocess.run(["bash", os.path.join(ROOT, "front.sh"), "start"], env=dict(self.env, HELIE_DATA=data),
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            return r.stderr
+        said = start()
+        self.assertIn("another account", said)
+        self.assertIn("helie refresh", said)
+        self.assertRegex(said, r"FRONT_PORT='\d+'")
+        marked.clear()
+        said = start()
+        self.assertNotIn("another account", said)
+        self.assertIn("may be taken", said)
+
+    def test_changing_the_front_port_leaves_no_new_file(self):
+        data = os.path.join(self.home, ".claude-coord", "_front")
+        rules = os.path.join(self.project, "coord", "child-settings.json")
+        self.assertEqual(self.install().returncode, 0)
+        os.makedirs(data, exist_ok=True)
+        with open(os.path.join(data, "config.env"), "w", encoding="utf-8") as f:
+            f.write("FRONT_PORT='18766'\n")
+        for _again in (1, 2):
+            r = self.install()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(rules, encoding="utf-8") as f:
+                self.assertIn("Bash(*localhost:18766*)", f.read())
+            self.assertFalse(os.path.exists(rules + ".new"), r.stdout)
+
+    def test_a_broken_python_is_not_a_wrong_name(self):
+        shim(self.shims, "python3", "echo version not installed >&2; exit 1")
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("version not installed", r.stderr)
+        self.assertNotIn("UTF-8", r.stderr)
+        self.assertEqual(os.listdir(self.project), [".git"])
 
     def test_root_may_not_bypass_permissions(self):
         r = self.install()

@@ -104,7 +104,7 @@ class Served(unittest.TestCase):
         try:
             c.request(method, path, body)
             r = c.getresponse()
-            return r.status, r.getheader("X-Coord-Front"), r.read()
+            return r.status, r.getheader("X-Coord-Front"), r.getheader("X-Coord-Other"), r.read()
         finally:
             c.close()
 
@@ -113,10 +113,10 @@ class Served(unittest.TestCase):
             for method, path, body in (("GET", "/healthz", None), ("GET", "/", None), ("GET", "/sw.js", None),
                                        ("HEAD", "/healthz", None), ("OPTIONS", "/", None),
                                        ("POST", "/langue", b"x" * 300000)):
-                status, mark, data = self.ask(method, path, body)
-                self.assertEqual((status, mark), (403, None), path)
+                status, mark, other, data = self.ask(method, path, body)
+                self.assertEqual((status, mark, other), (403, None, "1"), path)
                 if method != "HEAD":
-                    self.assertIn(b"another user account", data)
+                    self.assertIn(F._("Access refused: this dashboard belongs to another user account on this computer.").encode(), data)
                     self.assertLess(len(data), 200)
 
     def test_elsewhere_than_linux_as_before(self):

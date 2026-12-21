@@ -201,13 +201,13 @@ sys.exit(0 if "x-coord-front" in r.headers else 1)
 __PY__
 }
 
-other_account() { # le port répond 403 sans notre en-tête : le front d'un autre compte de l'ordinateur (voir front.py)
+other_account() { # le port est celui du front d'un autre compte de l'ordinateur (voir turn_away dans front.py)
   python3 - "$LOCAL/healthz" <<'__PY__' 2>/dev/null
 import sys, urllib.error, urllib.request
 try:
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=2)
 except urllib.error.HTTPError as exc:
-    sys.exit(0 if exc.code == 403 and "x-coord-front" not in exc.headers else 1)
+    sys.exit(0 if "x-coord-other" in exc.headers else 1)
 except Exception:
     pass
 sys.exit(1)
@@ -228,7 +228,7 @@ sys.exit(1)
 __PY__
 }
 say_other_account() {
-  t "Port %s serves the front of another account on this computer. Write this line in %s/config.env, in place of the FRONT_PORT line, then start again: %s" "$PORT" "$FRONT" "FRONT_PORT='$(free_port)'" >&2
+  t "Port %s serves the front of another account on this computer. Write this line in %s/config.env, in place of the FRONT_PORT line, run helie refresh (it forbids the new port to your sessions), then start again: %s" "$PORT" "$FRONT" "FRONT_PORT='$(free_port)'" >&2
 }
 
 ts_info() { # affiche « <état> <adresse> » ; état : absent, hors-ligne, libre, nous, autre

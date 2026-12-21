@@ -1704,12 +1704,18 @@ def coordinator_state(root, coord):
             "stale": launch is None or len(launch) < 3 or launch != want}
 
 
+def signed_out(out):
+    """L'avertissement de start-coordinator.sh (session lancée, mais Claude Code sans compte), à ajouter au message."""
+    said = _("Claude Code does not seem to be signed in: open claude in a terminal and sign in.")
+    return " " + said if said in out else ""
+
+
 def relaunch_coordinator(root):
     rc, out = run_script(["bash", os.path.join(root, "coord", "start-coordinator.sh"), "--relaunch"], root, timeout=180)
     sessions(force=True)
     if rc != 0:
         return False, _("The restart did not complete: ") + " ".join(scrub(out).split())[-300:]
-    return True, _("Coordinator restarted with the project settings.")
+    return True, _("Coordinator restarted with the project settings.") + signed_out(out)
 
 
 def coordinator_session(root, force=False):
@@ -5988,7 +5994,7 @@ def start_coordinator(root, first):
     time.sleep(2)  # une session qui échoue le fait dans les premières secondes : on le dit au lieu de l'annoncer démarrée
     if (coordinator_session(root, force=True) or {}).get("state") == "failed":
         return False, _("The coordinator did not start: its session stopped right away on an error. On the Mac, \"claude agents\" shows it as failed; delete it with \"claude rm\" then try again.")
-    return True, _("Coordinator started.")
+    return True, _("Coordinator started.") + signed_out(out)
 
 
 def global_info():
@@ -7067,10 +7073,11 @@ class Handler(BaseHTTPRequestHandler):
         return super().handle()
 
     def turn_away(self):
-        """403 sans X-Coord-Front ni rien de la page : le « front.sh start » d'un autre compte voit un port pris."""
+        """403 sans X-Coord-Front ni rien de la page. X-Coord-Other dit au « front.sh start » d'un autre compte que le
+        port est pris par un front, et non par un programme quelconque."""
         data = (_("Access refused: this dashboard belongs to another user account on this computer.") + "\n").encode()
         try:
-            self.connection.sendall(b"HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            self.connection.sendall(b"HTTP/1.0 403 Forbidden\r\nX-Coord-Other: 1\r\nContent-Type: text/plain; charset=utf-8\r\n"
                                     b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(data), data))
             # La demande est jetée sans être lue comme telle : fermer avec des octets en attente couperait la
             # connexion avant que le client ait la réponse.

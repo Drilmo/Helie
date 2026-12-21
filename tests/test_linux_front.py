@@ -370,5 +370,17 @@ class Fonts(unittest.TestCase):
                 self.assertIn("BlinkMacSystemFont,system-ui,", f.read(), path)
 
 
+class SignedOut(unittest.TestCase):
+    def test_the_page_repeats_the_warning_of_the_script(self):
+        said = F._("Claude Code does not seem to be signed in: open claude in a terminal and sign in.")
+        with mock.patch.object(F, "sessions", lambda **kw: []), mock.patch.object(F.time, "sleep", lambda s: None), \
+                mock.patch.object(F, "coordinator_session", lambda *a, **kw: {"state": "blocked"}):
+            for out, warned in (("backgrounded\n" + said + "\n", True), ("backgrounded\n", False)):
+                with mock.patch.object(F, "run_script", lambda *a, **kw: (0, out)):
+                    for done, text in (F.start_coordinator("/p", ""), F.relaunch_coordinator("/p")):
+                        self.assertTrue(done)
+                        self.assertEqual(said in text, warned)
+
+
 if __name__ == "__main__":
     unittest.main()

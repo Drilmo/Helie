@@ -395,8 +395,8 @@ def front_port():
 
 
 def front_state(port):
-    """Qui répond à /healthz, comme front.sh le lit : « ours » (en-tête X-Coord-Front), « other » (403 : le front d'un
-    autre compte), « stopped », ou « slow » (quelqu'un écoute sans répondre à temps : on ne conclut rien)."""
+    """Qui répond à /healthz, comme front.sh le lit : « ours » (en-tête X-Coord-Front), « other » (X-Coord-Other : le
+    front d'un autre compte), « stopped », ou « slow » (quelqu'un écoute sans répondre à temps : on ne conclut rien)."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open("http://127.0.0.1:%s/healthz" % port, timeout=5) as r:
@@ -404,7 +404,7 @@ def front_state(port):
     except urllib.error.HTTPError as exc:
         if "x-coord-front" in exc.headers:
             return "ours"
-        return "other" if exc.code == 403 else "stopped"
+        return "other" if "x-coord-other" in exc.headers else "stopped"
     except (OSError, http.client.HTTPException) as exc:
         return "slow" if isinstance(getattr(exc, "reason", exc), socket.timeout) else "stopped"
 
@@ -455,8 +455,8 @@ def cmd_front(args):
         if state == "stopped":
             print(_("The front is stopped: start it with %s.") % "helie front start", file=sys.stderr)
         elif state == "other":
-            print(_("Port %s serves the front of another account on this computer: write another FRONT_PORT in %s, then run %s.")
-                  % (port, os.path.join(front_dir(), "config.env"), "helie front start"), file=sys.stderr)
+            print(_("Port %s serves the front of another account on this computer: write another FRONT_PORT in %s, then run %s and %s.")
+                  % (port, os.path.join(front_dir(), "config.env"), "helie refresh", "helie front start"), file=sys.stderr)
         if state in ("stopped", "other") and sys.platform != "darwin":
             return 1
         code = open_url("http://127.0.0.1:%s/" % port)
