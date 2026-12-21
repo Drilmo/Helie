@@ -120,7 +120,8 @@ fi
 IFS= read -r -d '' I18N_SH < "$SRC/i18n.sh" || true
 eval "$I18N_SH"
 I18N_TSV=""
-trap 'rm -f "${I18N_TSV:-}"' EXIT
+TARGET_TMP=""  # le fichier en cours d'écriture par put ou tool : un arrêt en route ne le laisse pas
+trap 'rm -f "${I18N_TSV:-}" "${TARGET_TMP:-}"' EXIT
 i18n_tsv() { # the catalog next to this script (else the installed one), flattened for t(): "English<TAB>French" lines
   [ "$I18N_LANG" = "fr" ] || return 0
   rm -f "${I18N_TSV:-}"
@@ -374,7 +375,8 @@ __PY__
 
 put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
   local target="$1" tmp
-  tmp="$(mktemp)"
+  # À côté de la cible : mv reste atomique même quand /tmp est un autre système de fichiers.
+  TARGET_TMP="$(mktemp "$target.XXXXXX")"; tmp="$TARGET_TMP"
   render > "$tmp"
   chmod 644 "$tmp"
   # Helie s'appelait Orbite. Dans les consignes des agents déjà en place, les phrases d'origine qui portent l'ancien
@@ -405,7 +407,7 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
 
 tool() { # tool <chemin> : programme de l'outil lui-même (script, serveur) ; toujours remis à jour
   local target="$1" tmp
-  tmp="$(mktemp)"
+  TARGET_TMP="$(mktemp "$target.XXXXXX")"; tmp="$TARGET_TMP"  # à côté de la cible, comme dans put
   render > "$tmp"
   chmod 644 "$tmp"
   if [ ! -e "$target" ]; then
@@ -887,7 +889,20 @@ front_here() {
   pid="$(cat "$FRONT_DIR/front.pid" 2>/dev/null)" || return 1
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
-  curl -s -m 2 -D - -o /dev/null "http://127.0.0.1:$(. "$FRONT_DIR/config.env" 2>/dev/null; echo "${FRONT_PORT:-8765}")/healthz" 2>/dev/null | grep -qi '^x-coord-front'
+  local url
+  url="http://127.0.0.1:$(. "$FRONT_DIR/config.env" 2>/dev/null; echo "${FRONT_PORT:-8765}")/healthz"
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -m 2 -D - -o /dev/null "$url" 2>/dev/null | grep -qi '^x-coord-front'
+    return
+  fi
+  python3 -I - "$url" <<'__PY__' 2>/dev/null
+import sys, urllib.error, urllib.request
+try:
+    r = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=2)
+except urllib.error.HTTPError as exc:
+    r = exc
+sys.exit(0 if "x-coord-front" in r.headers else 1)
+__PY__
 }
 if [ "${FRONT_CHANGED:-0}" = "1" ] && front_here; then
   RELOAD_OUT="$("$FRONT_SH" restart 2>&1)" || true

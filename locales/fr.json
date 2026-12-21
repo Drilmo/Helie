@@ -459,6 +459,7 @@
 "Another account already has this name.": "Un autre compte porte déjà ce nom.",
 "Another cswap auto is running on this Mac (pid %d): two automatic switches would get in each other's way.": "Un autre cswap auto tourne sur ce Mac (pid %d) : deux bascules automatiques se gêneraient.",
 "Another front is already registered at the start of your session: this one is started without registration.": "Un autre front est déjà inscrit au démarrage de ta session : celui-ci est lancé sans inscription.",
+"Another pass of the supervisor is still running: nothing was deleted, try again in a minute.": "Un autre passage du superviseur tourne encore : rien n'a été supprimé, réessaie dans une minute.",
 "Another project with the same name is already registered at startup: this one is started without registration.": "Un autre projet du même nom est déjà inscrit au démarrage : celui-ci est lancé sans inscription.",
 "Another way": "Autre moyen",
 "Anthropic reserves this mode for isolated machines.": "Anthropic réserve ce mode aux machines isolées.",

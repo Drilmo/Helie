@@ -27,6 +27,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -232,7 +233,7 @@ def poll_summary(ev):
     return out
 
 
-PS = "/bin/ps"
+PS = shutil.which("ps") or "/bin/ps"
 
 
 def command_of(pid):
@@ -244,13 +245,23 @@ def command_of(pid):
         os.kill(pid, 0)
     except (TypeError, ValueError, OSError):
         return ""
-    rc, out, err = acc.run([PS, "-o", "command=", "-p", str(pid)], timeout=10)
+    rc, out, err = acc.run([PS, "-ww", "-o", "command=", "-p", str(pid)], timeout=10)
     return out.strip() if rc == 0 else ""
 
 
 def parent_of(pid):
-    rc, out, err = acc.run([PS, "-o", "ppid=", "-p", str(pid)], timeout=10)
+    rc, out, err = acc.run([PS, "-ww", "-o", "ppid=", "-p", str(pid)], timeout=10)
     return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
+
+
+def exists(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def alive_with(pid, *words):
@@ -355,9 +366,16 @@ class Runner:
         """Un `cswap auto` resté d'une vie précédente de `run` (tué sans préavis) changerait les comptes en double :
         on l'arrête avant d'en lancer un autre."""
         old = status().get("cswapPid")
-        # Un vrai orphelin : le pid noté, un parent qui est devenu le processus 1, et une ligne de commande de `cswap auto`.
-        # Le cswap d'un `run` vivant (le nôtre ou celui d'une copie du dossier) a un parent : il n'est jamais touché.
-        if not alive_with(old, "cswap", "auto --json") or parent_of(old) != 1:
+        # Un vrai orphelin : le pid noté, une ligne de commande de `cswap auto`, et un parent qui n'est pas un `run` vivant
+        # (processus 1, ou sous Linux « systemd --user »). Le cswap d'un `run` vivant (le nôtre ou celui d'une copie du
+        # dossier) n'est jamais touché.
+        if not alive_with(old, "cswap", "auto --json"):
+            return
+        parent = parent_of(old)
+        if parent is None:  # ps trop lent : dans le doute, rien
+            return
+        command = command_of(parent)
+        if "autoswitch.py run" in command or (not command and parent > 1 and exists(parent)):  # un `run`, ou illisible
             return
         log(_("cswap auto left over from a previous launch (pid %s): stopping it") % old)
         try:

@@ -861,7 +861,9 @@ class TestFront(Base):
     def test_other_cswap_reads_ps_by_absolute_path(self):
         with mock.patch.object(F.acc, "run", return_value=(0, self.LISTING, "")) as run:
             self.assertEqual(F.auto_other_process({"pid": 200, "cswapPid": 201}), 300)
-        self.assertEqual(run.call_args[0][0][0], "/bin/ps")
+        cmd = run.call_args[0][0]
+        self.assertTrue(os.path.isabs(cmd[0]) and cmd[0].endswith("/ps"), cmd)
+        self.assertIn("-ww", cmd)
 
     def test_old_error_hidden_and_sources(self):
         started = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - 60))
@@ -980,13 +982,17 @@ class TestRobust(Base):
         self.assertEqual(r.returncode, 1)
 
     def spawn_orphan(self, data=None):
-        """Un vrai orphelin : un `cswap auto` dont le parent est mort (il est repris par le processus 1)."""
+        """Un vrai orphelin : un `cswap auto` dont le parent est mort (repris par le processus 1, ou par « systemd --user »)."""
         r = subprocess.run(["/bin/sh", "-c", '"%s" auto --json >/dev/null 2>&1 & echo $!' % self.cswap], env=self.env,
                            capture_output=True, timeout=20)
         pid = int(r.stdout.decode().strip())
         self.orphans.append(pid)
-        self.assertTrue(wait_for(lambda: auto.parent_of(pid) == 1))
+        self.assertTrue(wait_for(lambda: self.without_run(pid)))
         return pid
+
+    def without_run(self, pid):
+        parent = auto.parent_of(pid)
+        return parent is not None and not auto.alive_with(parent, "autoswitch.py run")
 
     def test_orphan_cswap_killed_at_start(self):
         orphan = self.spawn_orphan()
@@ -1004,6 +1010,40 @@ class TestRobust(Base):
         p = self.run_proc()
         self.assertTrue(wait_for(lambda: auto.status().get("cswapPid") not in (None, stranger.pid)))
         self.assertIsNone(stranger.poll())
+        self.stopped(p)
+
+    def test_cswap_kept_when_its_parent_cannot_be_read(self):
+        """ps trop lent (machine chargée) : on ne sait pas si un `run` le tient, donc on n'y touche pas."""
+        r = auto.Runner.__new__(auto.Runner)
+        with mock.patch.object(auto, "status", lambda: {"cswapPid": 4242}), \
+                mock.patch.object(auto, "alive_with", lambda pid, *w: pid == 4242), \
+                mock.patch.object(auto, "parent_of", lambda pid: None), \
+                mock.patch.object(auto.os, "kill") as kill:
+            r.kill_orphan()
+        kill.assert_not_called()
+
+    def test_cswap_kept_when_its_parents_command_cannot_be_read(self):
+        """Le parent vit, mais ps n'a pas rendu sa commande à temps : c'est peut-être un `run`."""
+        r = auto.Runner.__new__(auto.Runner)
+        with mock.patch.object(auto, "status", lambda: {"cswapPid": 4242}), \
+                mock.patch.object(auto, "alive_with", lambda pid, *w: pid == 4242), \
+                mock.patch.object(auto, "parent_of", lambda pid: os.getpid()), \
+                mock.patch.object(auto, "command_of", lambda pid: ""), \
+                mock.patch.object(auto, "log") as log:
+            r.kill_orphan()
+        log.assert_not_called()
+
+    def test_cswap_with_any_other_parent_killed_at_start(self):
+        """Sous systemd --user, un orphelin n'est pas repris par le processus 1 : tout parent autre qu'un `run` compte."""
+        child = subprocess.Popen([self.cswap, "auto", "--json"], env=self.env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)  # son parent est ce test, ni un `run` ni le processus 1
+        self.procs.append(child)
+        self.assertTrue(wait_for(lambda: auto.alive_with(child.pid, "cswap", "auto --json")))
+        self.events([])
+        auto.write_json(auto.STATUS, {"cswapPid": child.pid})
+        auto.set_enabled(True)
+        p = self.run_proc()
+        self.assertTrue(wait_for(lambda: child.poll() is not None))
         self.stopped(p)
 
     def test_live_runs_cswap_never_killed(self):

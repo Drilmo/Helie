@@ -51,7 +51,22 @@ elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
   TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 fi
 
-running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+# La ligne de commande d'un pid : /proc quand il se lit, sinon ps (en UTF-8 : sinon macOS maquille les accents).
+cmd_of() {
+  if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
+  else LC_ALL=en_US.UTF-8 ps -ww -o command= -p "$1" 2>/dev/null; fi
+}
+# Un fichier pid périmé peut désigner un autre programme : sa commande doit être celle du front (le pid est écrit
+# avant exec). Commande illisible : on s'en tient à kill -0.
+running() {
+  local pid cmd
+  [ -f "$PIDFILE" ] || return 1
+  pid="$(cat "$PIDFILE")"
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd="$(cmd_of "$pid")" || true
+  case "$cmd" in ''|*/front.py*|*"/front.sh run"*) return 0 ;; esac
+  return 1
+}
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
 # The registration at login is shared by every front of this user (same label). Only the real front, on the data
 # folder of the system's user directory (not HOME, which a test can change), registers or touches it. A front on
@@ -171,7 +186,20 @@ wake_agent() { # relance le front inscrit ; si son inscription date d'avant la p
     t "Updating the startup registration failed." >&2
   fi
 }
-answers() { curl -sS -m 2 -D - -o /dev/null "$LOCAL/healthz" 2>/dev/null | grep -qi '^x-coord-front'; }
+answers() { # sans curl (certaines installations Linux), python3 lit la même chose
+  if command -v curl >/dev/null 2>&1; then
+    curl -sS -m 2 -D - -o /dev/null "$LOCAL/healthz" 2>/dev/null | grep -qi '^x-coord-front'
+    return
+  fi
+  python3 - "$LOCAL/healthz" <<'__PY__' 2>/dev/null
+import sys, urllib.error, urllib.request
+try:
+    r = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=2)
+except urllib.error.HTTPError as exc:
+    r = exc
+sys.exit(0 if "x-coord-front" in r.headers else 1)
+__PY__
+}
 
 ts_info() { # affiche « <état> <adresse> » ; état : absent, hors-ligne, libre, nous, autre
   if [ -z "$TS" ]; then echo "absent -"; return; fi
@@ -326,7 +354,14 @@ case "${1:-status}" in
         exit 1
       fi
       if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; sleep 1; fi
-      nohup python3 "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 &
+      # Dans sa propre session, comme le superviseur : ce qui tue le groupe de l'appelant ne l'emporte pas.
+      # setsid puis exec : même pid, celui noté dans front.pid.
+      nohup python3 -c 'import os, sys
+try:
+    os.setsid()
+except OSError:
+    pass
+os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 &
       echo $! > "$PIDFILE"
       if ! wait_answers; then
         t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env." "$PORT" "$LOG" "$FRONT" >&2

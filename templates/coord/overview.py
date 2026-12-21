@@ -7,6 +7,7 @@
 #   <COORD_DIR>/events.log      les changements d'état, un par ligne
 # Envoie une notification macOS quand un enfant a besoin de toi.
 import datetime
+import fcntl
 import glob
 import html
 import json
@@ -690,6 +691,49 @@ def last_activity(session_id, claude_home):
 
 
 _PS = {}
+CPU_SPAN = 1.0  # secondes entre les deux relevés de /proc, sous Linux
+
+
+def proc_ticks(proc="/proc"):
+    """{pid: (parent, temps de processeur utilisé, en tics)} d'après /proc/<pid>/stat."""
+    out = {}
+    for entry in os.listdir(proc):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, entry, "stat"), "rb") as f:
+                # le nom du programme peut contenir des espaces et des parenthèses : on repart de la dernière
+                bits = f.read().rsplit(b")", 1)[1].split()
+            out[int(entry)] = (int(bits[1]), int(bits[11]) + int(bits[12]))  # utime + stime
+        except (OSError, IndexError, ValueError):
+            continue  # parti entre-temps
+    return out
+
+
+def cpu_rows():
+    """{pid: (parent, % de processeur)}. Sous Linux, le %cpu de ps est une moyenne depuis le lancement du processus (un
+    enfant figé ne serait signalé qu'après des heures) : on mesure l'usage sur une seconde. macOS garde ps."""
+    rows = {}
+    if sys.platform.startswith("linux"):
+        try:
+            first, start = proc_ticks(), time.monotonic()
+            time.sleep(CPU_SPAN)
+            second, span = proc_ticks(), time.monotonic() - start
+            per_tick = 100.0 / os.sysconf("SC_CLK_TCK") / span
+        except (OSError, ValueError, ZeroDivisionError):
+            return rows
+        for pid, (parent, ticks) in second.items():
+            rows[pid] = (parent, max(0, ticks - first.get(pid, (0, 0))[1]) * per_tick)
+        return rows
+    rc, out = run(["ps", "-axo", "pid=,ppid=,%cpu="], timeout=20)
+    for line in out.splitlines() if rc == 0 else []:
+        bits = line.split()
+        if len(bits) == 3:
+            try:
+                rows[int(bits[0])] = (int(bits[1]), float(bits[2].replace(",", ".")))
+            except ValueError:
+                pass
+    return rows
 
 
 def cpu_of(pid):
@@ -698,16 +742,7 @@ def cpu_of(pid):
     if not pid:
         return 100.0
     if "rows" not in _PS:
-        rc, out = run(["ps", "-axo", "pid=,ppid=,%cpu="], timeout=20)
-        rows = {}
-        for line in out.splitlines() if rc == 0 else []:
-            bits = line.split()
-            if len(bits) == 3:
-                try:
-                    rows[int(bits[0])] = (int(bits[1]), float(bits[2].replace(",", ".")))
-                except ValueError:
-                    pass
-        _PS["rows"] = rows
+        _PS["rows"] = cpu_rows()
     rows = _PS["rows"]
     if not rows or int(pid) not in rows:
         return 100.0
@@ -1051,6 +1086,26 @@ def launch_info(cfg, now):
     return None
 
 
+PASS_WAIT = 60  # secondes laissées à un autre passage pour finir
+PASS_BUSY = 75  # code de sortie d'un « --clean » qui n'a rien fait parce qu'un autre passage tourne encore (lu par le front)
+
+
+def lock_pass(coord):
+    """Un seul passage à la fois (il fusionne des PR et relance des enfants). Rend le fichier verrouillé, à garder ouvert
+    jusqu'à la fin ; les programmes lancés n'en héritent pas. None : un autre passage tourne encore après PASS_WAIT."""
+    f = open(os.path.join(coord, "overview.lock"), "a")
+    end = time.monotonic() + PASS_WAIT
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.monotonic() >= end:
+                f.close()
+                return None
+            time.sleep(0.2)
+
+
 def main():
     # overview.py <racine>                 : une passe normale
     # overview.py <racine> --clean         : idem, et retente la suppression des enfants dont la PR est fusionnée
@@ -1066,6 +1121,13 @@ def main():
     cfg = config(root)
     use_i18n(cfg)
     coord = cfg["COORD_DIR"]
+    os.makedirs(coord, exist_ok=True)
+    lock = lock_pass(coord)  # tenu jusqu'à la fin du processus
+    if lock is None:
+        if force_clean:  # demandé à la main ou par le front : dire pourquoi rien n'a été supprimé
+            print(_("Another pass of the supervisor is still running: nothing was deleted, try again in a minute."))
+            sys.exit(PASS_BUSY)
+        return
     auto_clean = cfg.get("AUTO_CLEAN", "on") == "on"
     auto_merge = cfg.get("AUTO_MERGE", "off") == "on"
     paused = os.path.exists(os.path.join(coord, "PAUSED"))

@@ -17,7 +17,25 @@ LABEL="com.claude-coord.watch.$(printf '%s' "${PROJECT_NAME:-projet}" | tr -c 'A
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 
-running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+# La ligne de commande d'un pid : /proc quand il se lit, sinon ps (en UTF-8 : sinon macOS maquille les accents).
+cmd_of() {
+  if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
+  else LC_ALL=en_US.UTF-8 ps -ww -o command= -p "$1" 2>/dev/null; fi
+}
+# Un fichier pid périmé peut désigner un autre programme : sa commande doit être « coord/watch.sh run », et de ce
+# projet quand le chemin est absolu (il peut contenir des espaces). Commande illisible : on s'en tient à kill -0.
+running() {
+  local pid cmd dir
+  [ -f "$PIDFILE" ] || return 1
+  pid="$(cat "$PIDFILE")"
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd="$(cmd_of "$pid")" || true
+  cmd="${cmd% }"
+  case "$cmd" in '') return 0 ;; *"coord/watch.sh run") ;; *) return 1 ;; esac
+  dir="${cmd#* }"              # sans l'interpréteur
+  dir="${dir%coord/watch.sh run}"
+  case "$dir" in /*) [ "$dir" -ef "$ROOT" ] ;; esac  # -ef : le même dossier, liens résolus
+}
 has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; }
 can_autostart() { [ "${AUTOSTART:-off}" = "on" ] && has_launchd; }
 agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
