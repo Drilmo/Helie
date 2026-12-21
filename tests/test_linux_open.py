@@ -173,7 +173,8 @@ class Installed(unittest.TestCase):
         self.home, self.shims, self.project = (os.path.join(self.tmp, n) for n in ("home", "shims", "project"))
         for d in (self.home, self.shims, self.project):
             os.makedirs(d)
-        for name in ("claude", "gh", "curl", "launchctl", "defaults"):
+        # systemctl aussi : sans doublure, ces tests verraient (et pourraient toucher) le vrai systemd de la machine
+        for name in ("claude", "gh", "curl", "launchctl", "defaults", "systemctl"):
             shim(self.shims, name, "exit 1")
         self.system("Linux")
         self.env = {"HOME": self.home, "PATH": self.shims + ":/usr/bin:/bin:/usr/sbin:/sbin", "HELIE_LANG": "en",
@@ -220,6 +221,15 @@ class Installed(unittest.TestCase):
         self.assertIn("Après un redémarrage de cet ordinateur", r.stdout)
         self.assertNotIn("veille", r.stdout)
         self.assertEqual(stat.S_IMODE(os.stat(data).st_mode), 0o700)
+
+    def test_what_the_units_do_is_said_with_systemd(self):
+        shim(self.shims, "systemctl", "exit 0")
+        shim(self.shims, "timeout", 'shift; exec "$@"')
+        r = self.install(AUTOSTART="on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("asks the system not to sleep", r.stdout)
+        self.assertIn("restart by themselves when you log in", r.stdout)
+        self.assertNotIn("After a restart of this computer", r.stdout)
 
     def test_what_launchd_does_is_still_said_on_macos(self):
         self.system("Darwin")
