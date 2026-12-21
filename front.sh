@@ -8,8 +8,9 @@
 #   FRONT_TAILSCALE  on | off
 #   FRONT_ACTIONS    on | off : off remet le front en lecture seule (plus de changement de compte)
 #   FRONT_UPDATE_CHECK on | off : off, le front ne regarde plus sur pypi.org si une nouvelle version d'Helie existe
-#   FRONT_AUTOSTART  on | off : sur macOS, « start » inscrit aussi le front à l'ouverture de ta
-#                    session ; il repart seul après un redémarrage du Mac, jusqu'à « stop » (on)
+#   FRONT_AUTOSTART  on | off : « start » inscrit aussi le front à l'ouverture de ta session (launchd sur
+#                    macOS, unité « systemd --user » sous Linux : service.sh) ; il repart seul après un
+#                    redémarrage de l'ordinateur, jusqu'à « stop » (on)
 # Ce script n'ajoute et ne retire que SA publication Tailscale ; il ne touche jamais aux autres.
 set -euo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -24,8 +25,20 @@ if [ -f "$FRONT/config.env" ]; then
 fi
 # Messages in Helie's language, as in the coord scripts (i18n.sh next to this script; without it, in English).
 I18N_CATALOG="$BIN/locales/fr.json"
-# shellcheck source=/dev/null
-. "$BIN/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+# Tester avant de charger : sous « set -e », le bash 3.2 de macOS s'arrête sans rien dire sur « . » d'un fichier absent,
+# même suivi de « || » (mise à jour en cours, par exemple).
+if [ -r "$BIN/i18n.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$BIN/i18n.sh"
+else
+  t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
+fi
+if [ -r "$BIN/service.sh" ]; then  # systemd (Linux)
+  # shellcheck source=/dev/null
+  . "$BIN/service.sh"
+else
+  svc_ok() { return 1; }; svc_unreachable() { return 1; }; svc_linger_hint() { :; }; svc_lock() { :; }
+fi
 PORT="${FRONT_PORT:-8765}"
 TS_PORT="${FRONT_TS_PORT:-8443}"
 USE_TS="${FRONT_TAILSCALE:-on}"
@@ -39,6 +52,7 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 # « start » quand le front ne répond pas ; sinon « start » la corrige sur disque, sans interrompre le front.
 PROCESS_TYPE="Standard"
 DOMAIN="gui/$(id -u)"
+UNIT="helie-front"
 PIDFILE="$FRONT/front.pid"
 LOG="$FRONT/front.log"
 LOCAL="http://127.0.0.1:$PORT"
@@ -74,13 +88,18 @@ has_launchd() { [ "$(uname)" = "Darwin" ] && command -v launchctl >/dev/null 2>&
 # it can neither restart nor stop the real one. Same rule as the accounts (accounts.unsafe_for_writes).
 REAL_FRONT="$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)/.claude-coord/_front"
 own_data() { [ "$(cd "$FRONT" 2>/dev/null && pwd -P)" = "$(cd "$REAL_FRONT" 2>/dev/null && pwd -P)" ]; }
-can_autostart() { [ "$AUTO" = "on" ] && has_launchd && own_data; }
-agent_loaded() { has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+can_autostart() { [ "$AUTO" = "on" ] && { has_launchd || svc_ok; } && own_data; }
+# agent_* : l'inscription à l'ouverture de session, launchd ou unité systemd.
+agent_loaded() {
+  if svc_ok; then svc_live "$UNIT"; return; fi
+  has_launchd && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+}
 # L'inscription existante lance-t-elle bien CE script ? On ne touche jamais à celle d'une autre installation.
 # Les chemins sont comparés une fois résolus : le script est souvent appelé par un lien (~/.claude-coord/_bin
 # vers le dépôt) alors que l'inscription nomme le dépôt, ou l'inverse. Inscription illisible : comparaison du texte.
 agent_ours() {
   own_data || return 1
+  if svc_ok; then svc_ours "$UNIT" "$BIN/front.sh"; return; fi
   [ -f "$PLIST" ] || return 1
   local rc=0
   python3 - "$PLIST" "$BIN/front.sh" <<'__PY__' || rc=$?
@@ -96,7 +115,11 @@ __PY__
   if [ "$rc" = 2 ]; then grep -q -F "$BIN/front.sh" "$PLIST"; return; fi
   return "$rc"
 }
-agent_foreign() { [ -f "$PLIST" ] && ! agent_ours; }
+agent_foreign() {
+  if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
+  [ -f "$PLIST" ] && ! agent_ours
+}
+stuck() { own_data && svc_unreachable "$UNIT" "$BIN/front.sh"; }
 wait_answers() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if answers; then return 0; fi
@@ -178,6 +201,8 @@ sys.exit(r.returncode)
 __PY__
 }
 wake_agent() { # relance le front inscrit ; si son inscription date d'avant la priorité normale, la refait
+  # systemd : relance directe, même demandée par le front (mise à jour depuis la page), grâce à KillMode=process.
+  if svc_ok; then svc_start "$UNIT" "$BIN/front.sh" "$LOG" || true; return 0; fi
   if plist_current || ! fix_plist; then
     launchctl kickstart -k "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
   elif reload_agent; then
@@ -228,7 +253,8 @@ sys.exit(1)
 __PY__
 }
 say_other_account() {
-  t "Port %s serves the front of another account on this computer. Write this line in %s/config.env, in place of the FRONT_PORT line, run helie refresh (it forbids the new port to your sessions), then start again: %s" "$PORT" "$FRONT" "FRONT_PORT='$(free_port)'" >&2
+  # D'abord « stop » : il retire la publication Tailscale de l'ancien port, qui mènerait sinon au front de l'autre compte.
+  t "Port %s serves the front of another account on this computer. Run helie front stop, write %s in %s/config.env in place of the FRONT_PORT line, then run helie refresh (it forbids the new port to your sessions) and helie front start." "$PORT" "FRONT_PORT='$(free_port)'" "$FRONT" >&2
 }
 
 ts_info() { # affiche « <état> <adresse> » ; état : absent, hors-ligne, libre, nous, autre
@@ -309,29 +335,46 @@ os.replace(tmp, path)
 __PY__
 }
 
+still_ours() { kill -0 $$ 2>/dev/null && [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ]; }  # pour « run » : le front vit
 publish() { # publie sur Tailscale si son port est libre ; échoue seulement si Tailscale n'est pas encore connecté
+  # publish run : sauf si le front de ce « run » s'est arrêté pendant que Tailscale répondait
   if [ "$USE_TS" != "on" ] || [ -z "$TS" ]; then return 0; fi
   read -r state _url < <(ts_info)
   case "$state" in
-    libre)      ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true ;;
+    libre)      if [ "${1:-}" != "run" ] || still_ours; then ts_run serve --bg --https="$TS_PORT" "$LOCAL" || true; fi
+                # « stop » passé pendant ce temps (il efface front.pid) : la publication mènerait à un port libre.
+                if [ "${1:-}" = "run" ] && [ ! -f "$PIDFILE" ]; then ts_run serve --https="$TS_PORT" off || true; fi ;;
     hors-ligne) return 1 ;;
   esac
   return 0
 }
 
 show() {
-  if answers; then t "Front running on this Mac: %s/" "$LOCAL"; else t "Front stopped."; fi
-  if agent_loaded && agent_ours; then t "Automatic restart: active."; else t "Automatic restart: inactive."; fi
+  if answers; then t "Front running on this computer: %s/" "$LOCAL"; else t "Front stopped."; fi
+  if stuck; then t "Automatic restart: unknown, systemd is not answering."
+  elif agent_loaded && agent_ours; then t "Automatic restart: active."
+  elif [ "$(uname)" = "Linux" ] && ! svc_ok; then t "Automatic restart: not available here (no systemd --user)."
+  else t "Automatic restart: inactive."; fi
   if [ "$USE_TS" != "on" ]; then t "Tailscale publication turned off (FRONT_TAILSCALE)."; return; fi
   read -r state url < <(ts_info)
   case "$state" in
     nous)       t "From your Tailscale devices: %s" "$url" ;;
     libre)      t "Not published on Tailscale yet (front.sh start does it)." ;;
     autre)      t "Tailscale port %s is already used for something else: change FRONT_TS_PORT in %s/config.env." "$TS_PORT" "$FRONT" ;;
-    hors-ligne) t "Tailscale isn't connected: the front can only be read on this Mac." ;;
-    absent)     t "Tailscale not found: the front can only be read on this Mac." ;;
+    hors-ligne) t "Tailscale isn't connected: the front can only be read on this computer." ;;
+    absent)     t "Tailscale not found: the front can only be read on this computer." ;;
   esac
 }
+
+case "${1:-status}" in
+  start|stop|restart)
+    if stuck; then
+      t "systemd is not answering, so nothing was changed, although %s is registered. Run this again from a normal login (su - user)." "$SVC_DIR/$UNIT.service" >&2
+      exit 1
+    fi
+    svc_lock "$UNIT"
+    ;;
+esac
 
 case "${1:-status}" in
   run)
@@ -339,7 +382,9 @@ case "${1:-status}" in
     echo $$ > "$PIDFILE"
     # Au démarrage du Mac, Tailscale peut ne pas être encore connecté : on réessaie quelques minutes.
     ( for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        if publish; then write_identity || true; break; fi
+        # Front arrêté ou remplacé : la boucle finit avec lui (l'unité ne la tue pas, KillMode=process).
+        if ! still_ours; then break; fi
+        if publish run; then write_identity || true; break; fi
         sleep 20
       done ) &
     exec python3 "$BIN/front.py" "$PORT"
@@ -357,6 +402,8 @@ case "${1:-status}" in
         if ! answers; then
           wake_agent
           wait_answers_long || true
+        elif svc_ok; then
+          svc_refresh "$UNIT" "$BIN/front.sh" "$LOG" || true  # l'environnement retenu vaudra à la prochaine relance
         elif ! plist_current; then
           fix_plist || true
         fi
@@ -364,17 +411,25 @@ case "${1:-status}" in
       if ! agent_loaded || ! agent_ours; then
         # Pas (ou plus) inscrit : on arrête une éventuelle instance simple, puis on inscrit.
         if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; sleep 1; fi
-        write_plist
         REGISTERED=0
-        for _ in 1 2 3 4; do
-          if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
-          sleep 2
-        done
+        if svc_ok; then
+          if svc_start "$UNIT" "$BIN/front.sh" "$LOG"; then REGISTERED=1; fi
+        else
+          write_plist
+          for _ in 1 2 3 4; do
+            if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || agent_loaded; then REGISTERED=1; break; fi
+            sleep 2
+          done
+        fi
         if [ "$REGISTERED" = "1" ]; then
           wait_answers_long || true
         else
           t "Startup registration failed: plain start, without automatic restart." >&2
-          rm -f "$PLIST"
+          if svc_ok; then
+            if agent_ours; then svc_stop "$UNIT"; fi
+          else
+            rm -f "$PLIST"
+          fi
         fi
       fi
     fi
@@ -392,17 +447,18 @@ try:
     os.setsid()
 except OSError:
     pass
-os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 &
+os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$PORT" >> "$LOG" 2>&1 9>&- &
       echo $! > "$PIDFILE"
       if ! wait_answers; then
         if other_account; then say_other_account; exit 1; fi
-        t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env." "$PORT" "$LOG" "$FRONT" >&2
+        t "The front doesn't start: port %s may be taken. See %s, or change FRONT_PORT in %s/config.env, then run helie refresh." "$PORT" "$LOG" "$FRONT" >&2
         exit 1
       fi
     fi
     publish || true
     write_identity || true
     show
+    svc_linger_hint
     ;;
   restart)
     # Recharge le programme du front (après une mise à jour), sans toucher à la publication Tailscale.
@@ -418,9 +474,16 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
     ;;
   stop)
     if agent_ours; then
-      if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
-      rm -f "$PLIST"
+      if svc_ok; then
+        svc_stop "$UNIT"
+      else
+        if agent_loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
+        rm -f "$PLIST"
+      fi
     fi
+    # Avant de regarder Tailscale : une publication en cours (voir publish run) sait alors qu'elle doit se retirer.
+    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+    rm -f "$PIDFILE"
     if [ -n "$TS" ]; then
       read -r state _url < <(ts_info)
       if [ "$state" = "nous" ]; then
@@ -431,8 +494,6 @@ os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/front.py" "$POR
     if [ -f "$BIN/autoswitch.py" ] && python3 "$BIN/autoswitch.py" stop; then
       t "Automatic switching stopped (it resumes at the next start of the front if it is turned on)."
     fi
-    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
-    rm -f "$PIDFILE"
     t "Front stopped. It won't start again by itself."
     ;;
   status|url)

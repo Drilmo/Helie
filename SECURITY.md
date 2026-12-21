@@ -12,7 +12,7 @@ the report stays private. Describe what happens, how to reproduce it and what yo
 
 - It listens on `127.0.0.1` only. It is published through `tailscale serve`, reserved for your Tailscale network;
   it never uses Tailscale Funnel and is never published on the Internet.
-- A request addressed to a host name other than this Mac or its Tailscale name is refused.
+- A request addressed to a host name other than this computer or its Tailscale name is refused.
 - Only the owner can act: from the computer itself, or over Tailscale with the owner's Tailscale account. The
   other members of the network can only read.
 - Shared computer, Linux: a local connection from another user account is refused before the request is read, for

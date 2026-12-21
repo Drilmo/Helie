@@ -21,6 +21,7 @@ import datetime
 import email.parser
 import email.utils
 import email.policy
+import errno
 import fcntl
 import fnmatch
 import glob
@@ -1736,7 +1737,7 @@ class Texts(dict):
 STATUS_TEXT = Texts({
     "gone": N_("Session deleted after its PR was merged: its thread stays readable, but you can no longer write to it."),
     "none": N_("No session for now."),
-    "terminal": N_("Its session is running in a terminal on the Mac: answer it there."),
+    "terminal": N_("Its session is running in a terminal on the computer: answer it there."),
     "blocked": N_("It is waiting for a permission. Writing to it resumes its session and drops that request."),
     "busy": N_("It is working. Your message will go out as soon as it has finished its turn."),
     "idle": N_("Available."),
@@ -2121,7 +2122,7 @@ for _names, _why in (
         (("cd",), N_("waits for an answer in the terminal: the session would stay blocked.")),
         (("resume", "continue", "branch", "fork"), N_("would switch the session to another conversation: Helie, which follows its "
                                                       "conversation, would lose it.")),
-        (("login", "logout"), N_("would touch this Mac's Claude account, for every session: do it in a terminal."))):
+        (("login", "logout"), N_("would touch this computer's Claude account, for every session: do it in a terminal."))):
     COMMANDS_REFUSED.update({_n: _why for _n in _names})
 del _names, _why
 COMMANDS_HIDDEN = {"color", "focus", "heapdump", "workflow-launch-exec"} | set(COMMANDS_REFUSED)
@@ -2660,7 +2661,7 @@ def linked_sources(coord):
 
 
 def set_linked_sources(coord, paths):
-    lines = [_("# Folders and files on this Mac read in place by the search, one per line.")] + paths
+    lines = [_("# Folders and files on this computer read in place by the search, one per line.")] + paths
     write_text(os.path.join(coord, "kb", "sources.txt"), "\n".join(lines))
 
 
@@ -3787,7 +3788,7 @@ def github_repos(force=False):
     if rc == 127:
         error = gh_missing()
     elif rc != 0:
-        error = (_("gh is not signed in to GitHub: run “gh auth login” on the Mac.") if "auth login" in err
+        error = (_("gh is not signed in to GitHub: run “gh auth login” on the computer.") if "auth login" in err
                  else _("GitHub is not answering: ") + " ".join(scrub(err).split())[-200:])
     else:
         for line in out.splitlines():
@@ -4018,7 +4019,7 @@ def github_info(force=False):
     if rc == 127:
         info["error"] = gh_missing()
     elif rc != 0:
-        info["error"] = (_("gh is not signed in to GitHub: run “gh auth login” on the Mac.") if "auth login" in err
+        info["error"] = (_("gh is not signed in to GitHub: run “gh auth login” on the computer.") if "auth login" in err
                          else _("GitHub is not answering: ") + " ".join(scrub(err).split())[-200:])
     elif not GH_OWNER.match(out.strip()):
         info["error"] = _("GitHub is not answering: unexpected account identifier.")
@@ -4966,7 +4967,7 @@ def delete_child(root, coord, name):
             customview.remove_task(coord, name, "toi")  # i18n-ok : identifiant (auteur de la suppression)
     except (OSError, ValueError) as exc:
         return False, _("The session is deleted, but its folder could not be put away: %s") % exc
-    return True, _("Its session and its working folder are deleted. Its tracking folder is in the project trash, on the Mac.")
+    return True, _("Its session and its working folder are deleted. Its tracking folder is in the project trash, on the computer.")
 
 
 def registry_line(slug):
@@ -4989,10 +4990,15 @@ def delete_project(slug, with_folder):
     if found is None:
         return False, _("This project is not registered.")
     coord, root = found
-    if root and os.path.isfile(os.path.join(root, "coord", "watch.sh")):
+    script = os.path.join(root, "coord", "watch.sh") if root else ""
+    if script and os.path.isfile(script):
         for who in ["coordinateur"] + (child_names(coord) if coord else []):  # i18n-ok : identifiant (destinataire)
             stop_session(root, who)
-        run_script(["bash", os.path.join(root, "coord", "watch.sh"), "stop"], root, timeout=90)
+        run_script(["bash", script, "stop"], root, timeout=90)
+    elif script and sys.platform.startswith("linux"):
+        # Dossier disparu : plus de watch.sh pour retirer son unité systemd, service.sh le fait.
+        run_script(["bash", "-c", '. "$1" && svc_ok && svc_others "$2" ""', "helie", os.path.join(BIN, "service.sh"),
+                    script], HOME, timeout=90)
     try:
         with open(REGISTRY, encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -5009,7 +5015,7 @@ def delete_project(slug, with_folder):
             os.makedirs(TRASH, exist_ok=True)
             dest = os.path.join(TRASH, "%s-%s" % (slug, time.strftime("%Y%m%d-%H%M%S")))
             shutil.move(coord, dest)
-            where = _(" Its coordination folder is in the tracking trash, on the Mac: %s.") % short_path(dest)
+            where = _(" Its coordination folder is in the tracking trash, on the computer: %s.") % short_path(dest)
         except OSError as exc:
             where = _(" Its coordination folder could not be moved (%s): it stayed in place.") % exc
     elif coord:
@@ -5034,7 +5040,7 @@ def rename_account(number, name):
         return True, ""
     cswap = acc.find_cswap()
     if not cswap:
-        return False, _("claude-swap is not installed on this Mac.")
+        return False, _("claude-swap is not installed on this computer.")
     rc, out, err = acc.run([cswap, "alias", str(int(target["number"]))] + ([name] if name else ["--unset"]), timeout=30)
     forget_accounts()
     if rc != 0:
@@ -5052,7 +5058,7 @@ def remove_account(number):
         return False, _("This is the active account: switch to another account first.")
     cswap = acc.find_cswap()
     if not cswap:
-        return False, _("claude-swap is not installed on this Mac.")
+        return False, _("claude-swap is not installed on this computer.")
     try:  # claude-swap demande une confirmation : la tienne a été donnée sur la page précédente
         r = subprocess.run([cswap, "remove", str(int(target["number"]))], input=b"y\n", capture_output=True, timeout=60,
                            env=tool_env())
@@ -5219,7 +5225,7 @@ def waiting_items():
                 if not last:
                     exits = [h for h in auto.history(30) if h.get("event") == "helie-exit"]
                     last = (_("claude-swap stopped (code %s)") % exits[0].get("code")) if exits and exits[0].get("code") is not None \
-                        else _("claude-swap cannot be found on this Mac") if exits and exits[0].get("missing") else _("claude-swap is no longer answering")
+                        else _("claude-swap cannot be found on this computer") if exits and exits[0].get("missing") else _("claude-swap is no longer answering")
                 add("autoswitch-down", _("Automatic switch stopped"), " ".join(str(last).split())[:200], "/comptes/auto")
     except Exception:
         pass
@@ -5638,7 +5644,7 @@ class TrustFlow:
                     else:
                         self.state = "failed"
                         self.message = (_(self.NEVER_OPENED) if self.new_user else  # i18n-ok : NEVER_OPENED vient de N_()
-                                        _("Claude Code did not show the expected dialog. Nothing was confirmed: open claude once in this folder, on the Mac."))
+                                        _("Claude Code did not show the expected dialog. Nothing was confirmed: open claude once in this folder, on the computer."))
                     self._kill()
             elif self.state == "asking" and time.time() - self.started > 900:
                 self.cancel()
@@ -5679,7 +5685,7 @@ class TrustFlow:
                 time.sleep(0.8)
             if not self.yes_selected():
                 self.state = "failed"
-                self.message = _("Claude Code's dialog did not react as expected. Nothing was confirmed: open claude once in this folder, on the Mac.")
+                self.message = _("Claude Code's dialog did not react as expected. Nothing was confirmed: open claude once in this folder, on the computer.")
                 return
             os.write(self.fd, b"\r")
         except OSError:
@@ -5696,7 +5702,7 @@ class TrustFlow:
             self.state, self.message = "done", _("Folder approved in Claude Code.")
         else:
             self.state = "failed"
-            self.message = _("Claude Code did not record the approval. Open claude once in this folder, on the Mac.")
+            self.message = _("Claude Code did not record the approval. Open claude once in this folder, on the computer.")
         self._kill()
 
     def cancel(self):
@@ -5938,7 +5944,7 @@ def is_root():
 def install_project(path, name, tests, settings):
     """Installe (ou met à jour) un projet dans ce dossier. Renvoie (réussi, lignes à montrer)."""
     if not os.path.isfile(INSTALLER):
-        return False, [_("The installation script was not found on this Mac: run install-coordinator.sh once by hand.")]
+        return False, [_("The installation script was not found on this computer: run install-coordinator.sh once by hand.")]
     for slug, root in project_roots().items():
         if slug == name and root != path:
             return False, [_("The name %s already belongs to another project (%s). Pick another one.") % (name, short_path(root))]
@@ -5993,7 +5999,7 @@ def start_coordinator(root, first):
         return False, _("Start-up failed: %s") % text[-300:]
     time.sleep(2)  # une session qui échoue le fait dans les premières secondes : on le dit au lieu de l'annoncer démarrée
     if (coordinator_session(root, force=True) or {}).get("state") == "failed":
-        return False, _("The coordinator did not start: its session stopped right away on an error. On the Mac, \"claude agents\" shows it as failed; delete it with \"claude rm\" then try again.")
+        return False, _("The coordinator did not start: its session stopped right away on an error. On the computer, \"claude agents\" shows it as failed; delete it with \"claude rm\" then try again.")
     return True, _("Coordinator started.") + signed_out(out)
 
 
@@ -6133,7 +6139,7 @@ def local_connectors():
     if config.get("cachedChromeExtensionInstalled") or os.path.exists(CHROME_HOST):
         rows.append({"name": CHROME_SERVER, "label": "Claude in Chrome", "account": False, "key": "n:" + CHROME_SERVER,
                      "status": "ok" if config.get("claudeInChromeDefaultEnabled") else "chrome", "local": "chrome",
-                     "hint": _("Drives your Chrome on this Mac, with the sites you are signed in to.")})
+                     "hint": _("Drives your Chrome on this computer, with the sites you are signed in to.")})
     try:
         folders = sorted(os.listdir(EXTENSIONS))
     except OSError:
@@ -7315,7 +7321,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not (ident[0] and ident[1]):
                     if not git_installed():
                         return self.refuse(_("git is not installed on this computer."))
-                    return self.refuse(_("Git does not know your name and email address on this Mac yet. On the Mac: git config --global user.name \"Your name\" then git config --global user.email you@address."))
+                    return self.refuse(_("Git does not know your name and email address on this computer yet. On the computer: git config --global user.name \"Your name\" then git config --global user.email you@address."))
             choice["github"] = on("github")
             if mode == "publish" and not choice["github"]:
                 return self.refuse(_("Tick \"Also create the repository on GitHub\" to publish it."))
@@ -7378,7 +7384,7 @@ class Handler(BaseHTTPRequestHandler):
                                            "/langue", "/helie/mise-a-jour") and not re.match(r"^/p/[A-Za-z0-9._-]+/supprimer$", path):
             return self.missing()
         if not self.may_act():
-            return self.refuse(_("This action is reserved for this Mac and your Tailscale user."))
+            return self.refuse(_("This action is reserved for this computer and your Tailscale user."))
         if not self.host_ok():
             return self.refuse(_("Unexpected origin address."))
         try:
@@ -7735,7 +7741,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not count:
                     return self.reply(200, context_page(slug, coord, _("Nothing was moved: these files changed in the meantime.")))
                 kb_update(root, coord)
-                return self.reply(200, context_page(slug, coord, _("%s (%s) moved to the project trash, on the Mac: %s. Nothing is deleted.")
+                return self.reply(200, context_page(slug, coord, _("%s (%s) moved to the project trash, on the computer: %s. Nothing is deleted.")
                                                     % (i18n.form(count, "%d file", "%d files") % count, ui.size_text(size), short_path(trash))))
             if what == "consolider":  # i18n-ok : route (valeur de what)
                 if consolidate_asked(slug) is not None:
@@ -7905,7 +7911,7 @@ class Handler(BaseHTTPRequestHandler):
                     if action == "retirer" and not zone.startswith("lie-"):
                         to_trash(coord, full)
                         launch(["bash", os.path.join(root, "coord", "kb.sh"), "index"], root)
-                        return self.reply(200, context_page(slug, coord, _("%s removed. It stays in the project trash, on the Mac.") % os.path.basename(full)))
+                        return self.reply(200, context_page(slug, coord, _("%s removed. It stays in the project trash, on the computer.") % os.path.basename(full)))
                     if action == "enregistrer" and zone == "memoire":
                         text = one("texte").replace("\r\n", "\n").replace("\r", "\n")
                         if len(text) > VIEW_MAX:
@@ -8104,7 +8110,7 @@ class Handler(BaseHTTPRequestHandler):
 
         cswap = acc.find_cswap()
         if not cswap:
-            return self.refuse(_("claude-swap is not installed on this Mac."))
+            return self.refuse(_("claude-swap is not installed on this computer."))
 
         if path == "/accounts/add-current":
             rc, out, err = acc.run([cswap, "add"], timeout=90)
@@ -8175,7 +8181,7 @@ class Handler(BaseHTTPRequestHandler):
                               "text/plain; charset=utf-8")
         if path in ("/accounts/add", "/accounts/login"):
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Adding an account is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Adding an account is reserved for this computer and your Tailscale user."))
             if not acc.find_cswap():
                 return self.redirect("/")
             if path == "/accounts/add":
@@ -8183,7 +8189,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, login_page(_LOGIN["flow"]))
         if path == "/projets/depots":
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Choosing repositories is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Choosing repositories is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             folder = safe_dir((query.get("dossier") or [""])[0])
             if not folder or folder == HOME:
@@ -8193,7 +8199,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, repos_page(folder, (query.get("q") or [""])[0][:80]))
         if path == "/projets/depot-neuf":
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Creating a repository is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Creating a repository is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             folder = safe_dir((query.get("dossier") or [""])[0])
             if not folder or folder == HOME:
@@ -8203,7 +8209,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, new_repo_page(folder))
         if path == "/projets/nouveau":
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Adding a project is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Adding a project is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             folder = safe_dir((query.get("dossier") or [""])[0])
             if not folder:
@@ -8215,7 +8221,7 @@ class Handler(BaseHTTPRequestHandler):
                                                   default_prompt=_(WORKFLOW_PROMPT)))  # i18n-ok : WORKFLOW_PROMPT vient de N_()
         if path == "/switch":
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Switching account is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Switching account is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             number = (query.get("account") or [""])[0]
             target = next((a for a in accounts().get("accounts") or [] if str(a.get("number")) == number), None)
@@ -8232,7 +8238,7 @@ class Handler(BaseHTTPRequestHandler):
                                                  said.get("note", ""), said.get("error", ""), error_title=said.get("title", ""), error_kind=said.get("kind") or "bad"))
         if path in ("/notifications", "/accounts/remove", "/accounts/rename") or re.match(r"^/p/[A-Za-z0-9._-]+/(supprimer|c/[A-Za-z0-9._-]+/supprimer)$", path):
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("This page is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("This page is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if path == "/notifications":
                 said = dict(_NOTIFY_NOTE) if time.time() - _NOTIFY_NOTE["t"] < 20 else {}
@@ -8252,7 +8258,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.redirect("/")
                 return self.reply(200, ui.confirm(
                     _("Remove an account"), _("Remove account %s?") % (target.get("label") or number),
-                    _("claude-swap forgets this account: its saved sign-in is erased from this Mac, and it no longer takes part in account switching. The account itself is untouched; you can add it again by signing in to it."),
+                    _("claude-swap forgets this account: its saved sign-in is erased from this computer, and it no longer takes part in account switching. The account itself is untouched; you can add it again by signing in to it."),
                     "/accounts/remove", (("n", number),), _("Remove this account"), TOKEN, global_info(), back="/"))
             slug = path.split("/")[2]
             found = registry_line(slug)
@@ -8262,7 +8268,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = path.split("/")[4]
                 return self.reply(200, ui.confirm(
                     _("Delete a child"), _("Delete the child %s?") % name,
-                    _("Its session and its working folder are deleted. Claude Code refuses by itself if some work is uncommitted or unpushed. Its PR, if there is one, is untouched. Its tracking folder (task, memory) goes to the project trash, on the Mac."),
+                    _("Its session and its working folder are deleted. Claude Code refuses by itself if some work is uncommitted or unpushed. Its PR, if there is one, is untouched. Its tracking folder (task, memory) goes to the project trash, on the computer."),
                     "/p/%s/session" % slug, (("qui", name), ("action", "supprimer")), _("Delete this child"), TOKEN,
                     global_info(), back="/p/%s/c/%s" % (slug, name)))
             coord = found[0]
@@ -8286,7 +8292,7 @@ class Handler(BaseHTTPRequestHandler):
             # Elle lance Claude Code : réservée à la page elle-même, pas à une image ou un lien d'un autre site.
             if not (self.may_act() and self.host_ok()) or (self.headers.get("Sec-Fetch-Site") or "same-origin") not in (
                     "same-origin", "none"):
-                return self.reply(403, json.dumps({"ok": False, "message": _("Commands are reserved for this Mac and your Tailscale user.")}, ensure_ascii=False),
+                return self.reply(403, json.dumps({"ok": False, "message": _("Commands are reserved for this computer and your Tailscale user.")}, ensure_ascii=False),
                                   "application/json; charset=utf-8")
             root = project_roots().get(cmd_route.group(1))
             who = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("qui") or [""])[0]
@@ -8300,9 +8306,9 @@ class Handler(BaseHTTPRequestHandler):
         sheet_route = re.match(r"^/p/([A-Za-z0-9._-]+)/c/([A-Za-z0-9._-]+)/(fiche|fichiers)$", path)
         if sheet_route:
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("The task sheet is reserved for this Mac and your Tailscale user.")
+                return self.refuse(_("The task sheet is reserved for this computer and your Tailscale user.")
                                    if sheet_route.group(3) == "fiche" else
-                                   _("A child's files are reserved for this Mac and your Tailscale user."))
+                                   _("A child's files are reserved for this computer and your Tailscale user."))
             slug = sheet_route.group(1)
             coord = dict(projects()).get(slug)
             build = sheet_page if sheet_route.group(3) == "fiche" else child_files_page
@@ -8312,7 +8318,7 @@ class Handler(BaseHTTPRequestHandler):
         if chat_route:
             # Les fils contiennent tes conversations : ils ne sont montrés qu'à toi.
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Conversation threads are reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Conversation threads are reserved for this computer and your Tailscale user."))
             slug = chat_route.group(1)
             root, coord = project_roots().get(slug), dict(projects()).get(slug)
             if not root or not coord:
@@ -8337,7 +8343,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, chat_page(slug, root, coord, who, bool(query.get("tout"))))
         if path == "/confiance":
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Approving a folder is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Approving a folder is reserved for this computer and your Tailscale user."))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             folder = safe_dir((query.get("dossier") or [""])[0])
             if not folder or folder == HOME:
@@ -8348,7 +8354,7 @@ class Handler(BaseHTTPRequestHandler):
         if km:
             # Le contexte d'un projet (instructions, mémoire, documents) n'est montré qu'à toi.
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("This page is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("This page is reserved for this computer and your Tailscale user."))
             slug, what = km.group(1), km.group(2)
             coord, root = dict(projects()).get(slug), project_roots().get(slug)
             if not coord or not root:
@@ -8395,7 +8401,7 @@ class Handler(BaseHTTPRequestHandler):
         sm = re.match(r"^/p/([A-Za-z0-9._-]+)/reglages$", path)
         if sm:
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("The settings are reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("The settings are reserved for this computer and your Tailscale user."))
             root, coord = project_roots().get(sm.group(1)), dict(projects()).get(sm.group(1))
             if not root or not coord:
                 return self.redirect("/")
@@ -8407,7 +8413,7 @@ class Handler(BaseHTTPRequestHandler):
         mm = re.match(r"^/p/([A-Za-z0-9._-]+)/mode$", path)
         if mm:
             if not (self.may_act() and self.host_ok()):
-                return self.refuse(_("Changing the mode is reserved for this Mac and your Tailscale user."))
+                return self.refuse(_("Changing the mode is reserved for this computer and your Tailscale user."))
             root = project_roots().get(mm.group(1))
             if not root:
                 return self.redirect("/")
@@ -8520,6 +8526,13 @@ def main():
     global TOKEN
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     TOKEN = form_token()
+    # Le port d'abord : déjà pris, on s'arrête avec une ligne, sans avoir rien lancé (systemd relance sans fin).
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        sys.exit(_("The front cannot start: port %d is already in use.") % port)
     threading.Thread(target=slow_watch, daemon=True).start()
     sessions_recall()
     threading.Thread(target=sessions_worker, daemon=True).start()
@@ -8534,7 +8547,6 @@ def main():
     threading.Thread(target=usage_worker, daemon=True).start()
     threading.Thread(target=autoswitch_worker, daemon=True).start()
     threading.Thread(target=kb_worker, daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

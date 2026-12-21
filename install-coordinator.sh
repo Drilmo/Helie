@@ -53,7 +53,7 @@
 #                      <COORD_DIR>/project/WORKFLOW_PROMPT.md then serves as its instruction for its workflows.
 #       These five settings and MAX_CHILDREN can later be changed from the front (project page, "Settings")
 #       or in coord/config.env. They apply to sessions launched afterwards; an update keeps them.
-#   AUTOSTART=on|off   on macOS, the supervisor and the front register at login
+#   AUTOSTART=on|off   macOS and Linux (systemd): the supervisor and the front register at login
 #                      when you start them: they restart by themselves after a Mac restart,
 #                      until you stop them (default: on)
 #   FRONT=on|off       tracking front shared by all your projects, published on your Tailscale network
@@ -98,7 +98,7 @@ while [ -L "$helie_self" ]; do
 done
 SRC="$(CDPATH= cd -- "$(dirname -- "$helie_self")" >/dev/null && pwd -P)"
 HELIE_FILES=(
-  VERSION i18n.sh i18n.py locales/fr.json kb front.py ui.py planning.py webpush.py customview.py memfile.py planmcp.py
+  VERSION i18n.sh service.sh i18n.py locales/fr.json kb front.py ui.py planning.py webpush.py customview.py memfile.py planmcp.py
   accounts.py autoswitch.py stats.py codestats.py front.sh
   templates/agents/coordinator.md templates/agents/child-lead.md templates/agents/planner-reviewer.md
   templates/agents/editor.md templates/agents/scout.md templates/workflows/ship-task.js
@@ -484,7 +484,7 @@ tool() { # tool <chemin> : programme de l'outil lui-même (script, serveur) ; to
   else
     mv "$tmp" "$target"
     t "updated: %s" "$target"
-    case "$target" in "$FRONT_BIN_DIR"/front.*|"$FRONT_BIN_DIR"/accounts.py|"$FRONT_BIN_DIR"/autoswitch.py|"$FRONT_BIN_DIR"/stats.py|"$FRONT_BIN_DIR"/codestats.py|"$FRONT_BIN_DIR"/ui.py|"$FRONT_BIN_DIR"/planning.py|"$FRONT_BIN_DIR"/customview.py|"$FRONT_BIN_DIR"/webpush.py|"$FRONT_BIN_DIR"/memfile.py|"$FRONT_BIN_DIR"/i18n.py|"$FRONT_BIN_DIR"/locales/*) FRONT_CHANGED=1 ;; esac
+    case "$target" in "$FRONT_BIN_DIR"/front.*|"$FRONT_BIN_DIR"/service.sh|"$FRONT_BIN_DIR"/accounts.py|"$FRONT_BIN_DIR"/autoswitch.py|"$FRONT_BIN_DIR"/stats.py|"$FRONT_BIN_DIR"/codestats.py|"$FRONT_BIN_DIR"/ui.py|"$FRONT_BIN_DIR"/planning.py|"$FRONT_BIN_DIR"/customview.py|"$FRONT_BIN_DIR"/webpush.py|"$FRONT_BIN_DIR"/memfile.py|"$FRONT_BIN_DIR"/i18n.py|"$FRONT_BIN_DIR"/locales/*) FRONT_CHANGED=1 ;; esac
   fi
 }
 
@@ -697,9 +697,10 @@ Bash(coord/relaunch-child.sh *)'
 # sessions n'y touchent pas. Ni à son dossier, où arrivent tes réponses, ni à son port local.
 FRONT_PORT_NOW=""
 if [ -f "$FRONT_DIR/config.env" ]; then
-  FRONT_PORT_NOW="$(sed -n "s/^FRONT_PORT='\\([0-9]*\\)'.*/\\1/p" "$FRONT_DIR/config.env" | sed -n '1p')"
+  # Lu comme front.sh le lit (guillemets libres, la dernière ligne l'emporte) : sinon on interdirait un autre port.
+  FRONT_PORT_NOW="$(set +eu; unset FRONT_PORT; . "$FRONT_DIR/config.env" >/dev/null 2>&1; echo "${FRONT_PORT:-}")"
 fi
-FRONT_PORT_NOW="${FRONT_PORT_NOW:-8765}"
+case "$FRONT_PORT_NOW" in ''|*[!0-9]*) FRONT_PORT_NOW=8765 ;; esac
 FRONT_DENY="Read(/$FRONT_DIR/**)
 Edit(/$FRONT_DIR/**)
 Bash(*$FRONT_DIR*)
@@ -904,15 +905,17 @@ tool "$FRONT_BIN_DIR/stats.py" < "$SRC/stats.py"
 
 tool "$FRONT_BIN_DIR/codestats.py" < "$SRC/codestats.py"
 
+# Avant front.sh et la relance du front : il charge ce fichier (démarrage automatique sous Linux).
+tool "$FRONT_BIN_DIR/service.sh" < "$SRC/service.sh"
 tool "$FRONT_SH" < "$SRC/front.sh"
 chmod +x "$FRONT_SH"
 
 {
   printf '# %s\n' "$(t "Settings of the tracking front (shared by all projects).")"
-  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this Mac only")"
+  printf "FRONT_PORT='8765'       # %s\n" "$(t "local port, on this computer only")"
   printf "FRONT_TS_PORT='8443'    # %s\n" "$(t "port published on your Tailscale network")"
-  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this Mac only")"
-  printf "FRONT_AUTOSTART='on'    # %s\n" "$(t "on: once started, the front restarts by itself when you log in")"
+  printf "FRONT_TAILSCALE='on'    # %s\n" "$(t "off: the front stays readable on this computer only")"
+  printf "FRONT_AUTOSTART='on'    # %s\n" "$(t "on: once started, the front restarts by itself when you log in (macOS, or Linux with systemd --user)")"
   printf "FRONT_ACTIONS='on'      # %s\n" "$(t "off: read-only, the front no longer offers to switch account")"
   printf "FRONT_UPDATE_CHECK='on' # %s\n" "$(t "off: the front no longer looks on pypi.org for a new version of Helie")"
 } | keep "$FRONT_DIR/config.env"
@@ -1036,6 +1039,8 @@ tool coord/graph.sh < "$SRC/templates/coord/graph.sh"
 
 tool coord/overview.py < "$SRC/templates/coord/overview.py"
 
+tool coord/service.sh < "$SRC/service.sh"
+
 tool coord/watch.sh < "$SRC/templates/coord/watch.sh"
 
 tool coord/events.sh < "$SRC/templates/coord/events.sh"
@@ -1140,9 +1145,11 @@ fi
 # --------------------------------------------------------------------------
 # Suite
 # --------------------------------------------------------------------------
-# Le système sait-il relancer le superviseur et le front à la connexion, et retenir la mise en veille ? Seul
-# launchd aujourd'hui : c'est ici que les services systemd s'ajouteront.
-starts_by_itself() { [ "$(uname -s)" = "Darwin" ]; }
+# Le système sait-il relancer le superviseur et le front à la connexion, et retenir la mise en veille ? launchd sur
+# macOS, les unités « systemd --user » sous Linux quand elles répondent (service.sh).
+# shellcheck source=/dev/null
+. "$SRC/service.sh"
+starts_by_itself() { [ "$(uname -s)" = "Darwin" ] || svc_ok; }
 NEW_FILES="$(find "$AGENTS_DIR" "$WORKFLOWS_DIR" coord -maxdepth 1 -name '*.new' 2>/dev/null | sort || true)"
 if [ -n "$NEW_FILES" ]; then
   echo
@@ -1222,7 +1229,12 @@ t "- PR merging: AUTO_MERGE='%s'. When on, the supervisor merges the PR of a fin
 t "  its CI is green (method %s). Can be set from the front, project page, “Settings”." "$MERGE_METHOD"
 t "- When a PR is merged, the supervisor deletes the child's session and working folder"
 t "  (AUTO_CLEAN='%s' in coord/config.env). By hand: coord/clean-children.sh [name]." "$AUTO_CLEAN"
-if starts_by_itself; then t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"; fi
+if [ "$(uname -s)" = "Darwin" ]; then
+  t "- The supervisor prevents sleep as long as it runs. To stop it: coord/watch.sh stop"
+elif starts_by_itself; then
+  t "- The supervisor asks the system not to sleep as long as it runs (a machine without a desktop may refuse"
+  t "  part of it). To stop it: coord/watch.sh stop"
+fi
 if [ "$FRONT_ON" = "on" ]; then
   t "- The front also lets you add a project and start its coordinator, without going through the terminal."
   t "- Switching account: the front lists your accounts and offers the switch (it relaunches the children on the new"
@@ -1233,8 +1245,16 @@ fi
 if ! starts_by_itself; then
   t "- After a restart of this computer, start the front and the supervisor again: coord/start-coordinator.sh (then coord/resume-child.sh --all)."
 elif [ "$AUTOSTART_ON" = "on" ]; then
-  t "- Once started, the supervisor and the front restart by themselves when you log in after a"
-  t "  Mac restart. The coordinator and the children, however, do not restart by themselves: run"
-  t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."
+  if [ "$(uname -s)" = "Darwin" ]; then
+    t "- Once started, the supervisor and the front restart by themselves when you log in after a"
+    t "  restart of this computer. The coordinator and the children, however, do not restart by themselves: run"
+    t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."
+  else
+    t "- Once started, the supervisor and the front restart by themselves when you log in after a restart"
+    t "  of this computer. The coordinator and the children, however, do not restart by themselves: run"
+    t "  coord/start-coordinator.sh again, then coord/resume-child.sh --all."
+  fi
+elif [ "$(uname -s)" != "Darwin" ]; then
+  t "- After a restart of this computer, start the front and the supervisor again: coord/start-coordinator.sh (then coord/resume-child.sh --all)."
 fi
 t "- Without the Ollama model, knowledge search works by keywords only."

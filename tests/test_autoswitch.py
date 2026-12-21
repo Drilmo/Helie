@@ -221,7 +221,8 @@ class Base(unittest.TestCase):
         return [c for c in self.calls() if c[:1] == ["auto"]]
 
     def run_proc(self, env=None):
-        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "autoswitch.py"), "run", "--data", os.path.realpath(self.tmp)],
+        p = subprocess.Popen([sys.executable, "-X", "faulthandler", os.path.join(ROOT, "autoswitch.py"), "run", "--data",
+                              os.path.realpath(self.tmp)],
                              env=env or self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.procs.append(p)
@@ -240,7 +241,46 @@ class Base(unittest.TestCase):
         try:
             p.wait(20)
         except subprocess.TimeoutExpired:
-            self.fail("run ne s'est pas arrêté")
+            p.send_signal(signal.SIGABRT)  # faulthandler (voir run_proc) dit où chaque fil est bloqué
+            self.fail("run ne s'est pas arrêté\n" + p.communicate(timeout=20)[1].decode("utf-8", "replace")[-3000:])
+
+
+# La boucle de `run`, sans cswap : l'arrêt est demandé à la k-ième ligne exécutée par le fil principal, pour chaque k d'un
+# tour. C'est ce que fait un signal, dont le gestionnaire s'exécute dans ce fil, entre deux instructions.
+STOP_ANYWHERE = """
+import faulthandler, sys
+faulthandler.dump_traceback_later(60, exit=True)
+sys.path.insert(0, sys.argv[1])
+import autoswitch as a
+a.RETRY_FIRST = a.RETRY_MAX = 0.001
+a.enabled = lambda: True
+a.append_history = lambda *x, **k: None
+a.Runner.kill_orphan = a.Runner.watch_config = lambda self: None
+a.Runner.set_status = lambda self, drop=(), **f: None
+
+def stop_at(at):
+    r, seen, turns = a.Runner(), [0], [0]
+    def run_once():
+        turns[0] += 1
+        if turns[0] == 3:
+            r.on_term()
+        return 3, [], 0
+    r.run_once = run_once
+    def trace(frame, event, arg):
+        seen[0] += 1
+        if seen[0] == at:
+            r.on_term()
+        return trace
+    sys.settrace(trace)
+    r.loop()
+    sys.settrace(None)
+    return seen[0]
+
+lines = stop_at(0)
+for at in range(1, lines + 1):
+    stop_at(at)
+print("stopped", lines)
+"""
 
 
 class TestGuard(Base):
@@ -839,7 +879,7 @@ class TestFront(Base):
 
     def test_other_cswap_notice(self):
         t = plain(ui.autoswitch(info(other=4321), "T", None, True))
-        self.assertIn("Un autre cswap auto tourne sur ce Mac (pid 4321) : deux bascules automatiques se gêneraient.", t)
+        self.assertIn("Un autre cswap auto tourne sur cet ordinateur (pid 4321) : deux bascules automatiques se gêneraient.", t)
         self.assertNotIn("autre cswap auto", plain(ui.autoswitch(info(), "T", None, True)))
 
     LISTING = (" 100     1 /sbin/launchd\n"
@@ -873,9 +913,9 @@ class TestFront(Base):
         self.assertNotIn("vieille erreur", t)
         t = plain(ui.autoswitch(info(running=False, status={"started": started, "lastError": new}), "T", None, True, now=NOW))
         self.assertIn("Dernière erreur (claude-swap : erreur neuve)", t)
-        own = dict(new, text="claude-swap est introuvable sur ce Mac", source="helie")
+        own = dict(new, text="claude-swap est introuvable sur cet ordinateur", source="helie")
         t = plain(ui.autoswitch(info(running=False, status={"started": started, "lastError": own}), "T", None, True, now=NOW))
-        self.assertIn("Dernière erreur : claude-swap est introuvable sur ce Mac.", t)
+        self.assertIn("Dernière erreur : claude-swap est introuvable sur cet ordinateur.", t)
         self.assertNotIn("(claude-swap : claude-swap est introuvable", t)
 
     def test_threshold_line_with_weekly(self):
@@ -1219,6 +1259,12 @@ class TestRobust(Base):
         finally:
             os.environ.pop("HELIE_AUTOSWITCH_RETRY", None)
 
+    def test_a_stop_signal_is_never_lost_nor_blocks(self):
+        r = subprocess.run([sys.executable, "-c", STOP_ANYWHERE, ROOT], env=self.env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-3000:])
+        self.assertGreater(int(r.stdout.split()[1]), 40)
+
     def test_start_clears_old_status(self):
         auto.write_json(auto.STATUS, {"lastError": {"message": "vieux"}, "lastExit": {"code": 1}, "downSince": "2020-01-01T00:00:00"})
         p = self.start()
@@ -1301,9 +1347,9 @@ class TestRobust(Base):
             self.assertTrue(wait_for(lambda: auto.status().get("state") == "waiting"))
             exit_ev = next(h for h in auto.history() if h["event"] == "helie-exit")
             self.assertTrue(exit_ev["missing"])
-            self.assertEqual(auto.status()["lastError"], {"text": "claude-swap est introuvable sur ce Mac", "source": "helie", "ts": auto.status()["lastError"]["ts"]})
+            self.assertEqual(auto.status()["lastError"], {"text": "claude-swap est introuvable sur cet ordinateur", "source": "helie", "ts": auto.status()["lastError"]["ts"]})
             text = plain(ui.autoswitch(info(running=True, status=auto.status(), history=auto.history()), "T", None, True))
-            self.assertIn("claude-swap est introuvable sur ce Mac", text)
+            self.assertIn("claude-swap est introuvable sur cet ordinateur", text)
             self.assertNotIn("code None", text)
             self.assertNotIn("code )", text)
             self.assertEqual(self.trapped(), "")

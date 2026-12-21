@@ -173,7 +173,8 @@ class Installed(unittest.TestCase):
         self.home, self.shims, self.project = (os.path.join(self.tmp, n) for n in ("home", "shims", "project"))
         for d in (self.home, self.shims, self.project):
             os.makedirs(d)
-        for name in ("claude", "gh", "curl", "launchctl", "defaults"):
+        # systemctl aussi : sans doublure, ces tests verraient (et pourraient toucher) le vrai systemd de la machine
+        for name in ("claude", "gh", "curl", "launchctl", "defaults", "systemctl"):
             shim(self.shims, name, "exit 1")
         self.system("Linux")
         self.env = {"HOME": self.home, "PATH": self.shims + ":/usr/bin:/bin:/usr/sbin:/sbin", "HELIE_LANG": "en",
@@ -220,6 +221,15 @@ class Installed(unittest.TestCase):
         self.assertIn("Après un redémarrage de cet ordinateur", r.stdout)
         self.assertNotIn("veille", r.stdout)
         self.assertEqual(stat.S_IMODE(os.stat(data).st_mode), 0o700)
+
+    def test_what_the_units_do_is_said_with_systemd(self):
+        shim(self.shims, "systemctl", "exit 0")
+        shim(self.shims, "timeout", 'shift; exec "$@"')
+        r = self.install(AUTOSTART="on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("asks the system not to sleep", r.stdout)
+        self.assertIn("restart by themselves when you log in", r.stdout)
+        self.assertNotIn("After a restart of this computer", r.stdout)
 
     def test_what_launchd_does_is_still_said_on_macos(self):
         self.system("Darwin")
@@ -372,6 +382,7 @@ class Installed(unittest.TestCase):
         said = start()
         self.assertIn("another account", said)
         self.assertIn("helie refresh", said)
+        self.assertLess(said.index("helie front stop"), said.index("FRONT_PORT='"))
         self.assertRegex(said, r"FRONT_PORT='\d+'")
         marked.clear()
         said = start()
@@ -383,14 +394,19 @@ class Installed(unittest.TestCase):
         rules = os.path.join(self.project, "coord", "child-settings.json")
         self.assertEqual(self.install().returncode, 0)
         os.makedirs(data, exist_ok=True)
-        with open(os.path.join(data, "config.env"), "w", encoding="utf-8") as f:
-            f.write("FRONT_PORT='18766'\n")
-        for _again in (1, 2):
+        # toute écriture que front.sh accepte : la dernière ligne l'emporte, avec ou sans guillemets
+        for port, text in (("18766", "FRONT_PORT='18766'\n"), ("18767", "FRONT_PORT=18767\n"),
+                           ("18768", 'FRONT_PORT="18768"  # mine\n'), ("18769", "FRONT_PORT='8765'\nFRONT_PORT='18769'\n"),
+                           ("18769", "FRONT_PORT='18769'\n")):
+            with open(os.path.join(data, "config.env"), "w", encoding="utf-8") as f:
+                f.write(text)
             r = self.install()
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             with open(rules, encoding="utf-8") as f:
-                self.assertIn("Bash(*localhost:18766*)", f.read())
+                self.assertIn("Bash(*localhost:%s*)" % port, f.read())
             self.assertFalse(os.path.exists(rules + ".new"), r.stdout)
+            with mock.patch.object(cli, "front_dir", lambda: data):
+                self.assertEqual(cli.front_port(), port)
 
     def test_a_broken_python_is_not_a_wrong_name(self):
         shim(self.shims, "python3", "echo version not installed >&2; exit 1")

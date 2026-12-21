@@ -386,7 +386,7 @@ def front_port():
     try:
         with open(os.path.join(front_dir(), "config.env"), encoding="utf-8") as f:
             for line in f:
-                m = re.match(r"^FRONT_PORT='?(\d+)'?", line)
+                m = re.match(r"""^FRONT_PORT=["']?(\d+)""", line)
                 if m:
                     port = m.group(1)
     except OSError:
@@ -455,8 +455,8 @@ def cmd_front(args):
         if state == "stopped":
             print(_("The front is stopped: start it with %s.") % "helie front start", file=sys.stderr)
         elif state == "other":
-            print(_("Port %s serves the front of another account on this computer: write another FRONT_PORT in %s, then run %s and %s.")
-                  % (port, os.path.join(front_dir(), "config.env"), "helie refresh", "helie front start"), file=sys.stderr)
+            print(_("Port %s serves the front of another account on this computer. Run %s, write another FRONT_PORT in %s, then run %s and %s.")
+                  % (port, "helie front stop", os.path.join(front_dir(), "config.env"), "helie refresh", "helie front start"), file=sys.stderr)
         if state in ("stopped", "other") and sys.platform != "darwin":
             return 1
         code = open_url("http://127.0.0.1:%s/" % port)

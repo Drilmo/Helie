@@ -348,7 +348,7 @@ class FilesPages(unittest.TestCase):
         self.assertIn('<details class="suite"><summary class="ligne seule">', mem)
         self.assertIn('<ul class="imbrique">', mem)                                              # « Afficher 2 de plus »
         self.assertIn('class="bloc-pied">Le coordinateur et les enfants écrivent tous ici', h)
-        self.assertIn('<span class="ligne-statut libre coupe">Lu sur place sur ce Mac : ~/Git/doc-produit/references</span>', h)
+        self.assertIn('<span class="ligne-statut libre coupe">Lu sur place sur cet ordinateur : ~/Git/doc-produit/references</span>', h)
         self.assertIn('<details class="branche" data-k="arbre-docs"><summary class="ligne seule va">', h)
         self.assertNotIn(".branche[open]>summary>.ic{", ui.CSS)                # le dossier ouvert pivote son chevron, comme toute rangée dépliable
         self.assertNotIn(".ligne-statut.chemin", ui.CSS)          # .chemin est le fil d'Ariane

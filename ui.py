@@ -3151,7 +3151,7 @@ def relogin_action(a, can_act, token):
     """Le bouton qui reconnecte un compte ; sans droit d'agir, où le faire."""
     if can_act and token:
         return relogin_form(a, token)
-    return '<p class="relogin-note">%s</p>' % _("Signing in again is done from this Mac, or from your own Tailscale user.")
+    return '<p class="relogin-note">%s</p>' % _("Signing in again is done from this computer, or from your own Tailscale user.")
 
 
 def reset_when(ts):
@@ -3376,7 +3376,7 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
     out.append('</div><div class="col col-b">')
     out.append('<section class="bloc" id="comptes"><h2 class="bloc-titre">%s</h2><ul class="panneau">' % _("Accounts"))
     if not acc.get("tool"):
-        out.append('<li class="vide">%s</li>' % _("To follow the weekly limit and switch accounts, install the claude-swap tool on this Mac: "
+        out.append('<li class="vide">%s</li>' % _("To follow the weekly limit and switch accounts, install the claude-swap tool on this computer: "
                                                     "<code>uv tool install claude-swap</code>"))
     else:
         if acc.get("error"):
@@ -3397,7 +3397,7 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
             out.append('<li><a class="ligne seule" href="/accounts/add">%s<span class="ligne-titre c-calme">%s</span></a></li>'
                        % (ic("plus", "c-discret"), _("Add an account")))
         elif rows:
-            out.append('<li class="vide">%s</li>' % _("Switching or adding an account is done from this Mac, or from your own Tailscale user."))
+            out.append('<li class="vide">%s</li>' % _("Switching or adding an account is done from this computer, or from your own Tailscale user."))
     out.append("</ul></section>")
     if can_act:
         to = (notify or {}).get("to")
@@ -3528,7 +3528,7 @@ def helie_block(info, token="", can_act=False):
                       '<input type="hidden" name="token" value="%s"><button class="bouton plein" type="submit">%s</button>'
                       '</form></div>' % (e(token), e(_("Update to %s") % info["latest"])))
         else:
-            notes.append(_("Updating is done from this Mac, or from your own Tailscale user."))
+            notes.append(_("Updating is done from this computer, or from your own Tailscale user."))
     elif info.get("checked"):
         state = _("up to date")
     if info.get("failed") and not info.get("running"):
@@ -4412,12 +4412,12 @@ def code_block(code, periode, slug="", contrib=None):
     out.append(contrib_part(code, contrib or {"key": "debut"}, slug, periode))
     branches = sorted(set(r["branch"] for r in repos if r["branch"]))
     out.append('<p class="stat-note">%s</p>' % e(
-        (_("Branch counted: %s, as this Mac last fetched it.") if len(branches) == 1 else
-         _("Branches counted: %s, as this Mac last fetched them.")) % ", ".join(branches)))
+        (_("Branch counted: %s, as this computer last fetched it.") if len(branches) == 1 else
+         _("Branches counted: %s, as this computer last fetched them.")) % ", ".join(branches)))
     out.append('<p class="stat-note">%s</p>'
                % _("A line of code is a non-empty line of a code file, comments included, leaving out copied dependencies, "
                    "generated files and binaries. Contributors: lines added and removed per commit author, merges excluded; "
-                   "children commit with this Mac's git identity."))
+                   "children commit with this computer's git identity."))
     return '<section class="groupe" id="code">%s%s</section>' % (head, "".join(out))
 
 
@@ -5071,7 +5071,7 @@ def start_form(slug, token):
             '<textarea class="texte-long" id="premiere" name="texte" rows="3" placeholder="%s"></textarea></div>'
             '<div class="rangee" style="margin-top:var(--e3)"><button class="bouton plein" type="submit">%s</button></div>'
             "</form></li>" % (sign("chat"), _("Start the coordinator"),
-                              _("It runs in the background on the Mac and uses tokens whenever it works. Project tracking starts with it."),
+                              _("It runs in the background on the computer and uses tokens whenever it works. Project tracking starts with it."),
                               e(slug), e(token), _("First instruction (optional)"), _("Without an instruction, it takes stock."),
                               _("Start the coordinator")))
 
@@ -5150,7 +5150,7 @@ def notices(data, age, slug="", token="", can_act=False):
                                 "back up where it left off; otherwise it stays paused.")
             else:
                 title = _("%s stopped before finishing") % e(c.get("name"))
-                body = what + _("After a usage limit, a pause or a Mac restart, a child does not restart on its own. Once restarted, "
+                body = what + _("After a usage limit, a pause or a computer restart, a child does not restart on its own. Once restarted, "
                                 "it picks its task back up where it left off; otherwise it stays stopped.")
         else:
             title = _("%d children to restart") % len(todo)
@@ -5165,7 +5165,7 @@ def notices(data, age, slug="", token="", can_act=False):
                 body = (_("%s. Interrupted by the project pause, they do not restart on their own. Once restarted, they pick "
                           "their tasks back up where they left off; otherwise they stay paused.") % names(held))
             else:
-                body = (_("%s. After a usage limit, a pause or a Mac restart, a child does not restart on its own. Once restarted, "
+                body = (_("%s. After a usage limit, a pause or a computer restart, a child does not restart on its own. Once restarted, "
                           "they pick their tasks back up where they left off; otherwise they stay stopped.")
                         % names(stopped))
         out.append(annonce("pause", title, body, post_button("/p/%s/relancer" % slug, e(label), token)))
@@ -5854,8 +5854,8 @@ def settings_fields(s, default_prompt, level="h2"):
 
 CONNECTOR_STATE = {  # i18n-ok : les clés sont les états que donne le front
     "auth": N_("to reconnect on claude.ai"), "ko": N_("unreachable right now"),
-    "chrome": N_("To enable once in Claude Code, on the Mac: /chrome"),
-    "node": N_("It needs the node program, which is not found on this Mac.")}
+    "chrome": N_("To enable once in Claude Code, on the computer: /chrome"),
+    "node": N_("It needs the node program, which is not found on this computer.")}
 
 
 def connectors_block(slug, token, view):
@@ -5868,7 +5868,7 @@ def connectors_block(slug, token, view):
             % (_("Connectors"),
                _("The ones you turn on are available to the coordinator and the children of this project. Each one adds its "
                  "tools to the context reread on every call: keep only those the project uses. The list gathers the connectors "
-                 "of your account, Claude in Chrome and the Claude app extensions installed on this Mac. The change applies "
+                 "of your account, Claude in Chrome and the Claude app extensions installed on this computer. The change applies "
                  "to sessions launched or woken afterwards; the coordinator picks it up at its next message.")))
     reread = post_button("/p/%s/reglages" % slug, _("Reload the list"), token, (("action", "connecteurs-relire"),), "lien-discret")
     if rows is None:
@@ -5877,7 +5877,7 @@ def connectors_block(slug, token, view):
     if not rows:
         return head + ('<p class="vide" style="margin-top:var(--e4)">%s</p>'
                        '<div class="actions" style="padding-left:0">%s</div>'
-                       % (_("No connectors on this account or on this Mac."), reread))
+                       % (_("No connectors on this account or on this computer."), reread))
     lines = []
     for n, r in enumerate(rows):
         # Sans liste, les sessions reçoivent tout ce que Claude Code charge de lui-même : pas les extensions de l'app
@@ -5886,7 +5886,7 @@ def connectors_block(slug, token, view):
         # ce qui ne va pas, sinon ce que c'est
         note = (_(CONNECTOR_STATE[r.get("status")]) if r.get("status") in CONNECTOR_STATE else "") or r.get("hint", "")  # i18n-ok : vient de N_()
         if r.get("status") == "auth" and not r.get("account"):  # une extension ou un serveur du Mac se reconnecte dans Claude Code
-            note = _("to reconnect in Claude Code, on the Mac (/mcp)")
+            note = _("to reconnect in Claude Code, on the computer (/mcp)")
         lines.append('<li class="ligne bascule">%s<h3 class="ligne-titre"><label for="c-%d">%s</label></h3>'
                      '<span class="ligne-age"><input class="interrupteur" id="c-%d" name="garder" value="%s" type="checkbox" role="switch"%s></span>'
                      '%s</li>'
@@ -5988,7 +5988,7 @@ def mode(slug, current, token, glob, result=None):
         text = e(desc)
         if danger:
             text += bullet_list([
-                _("Every command runs without asking, with your rights on this Mac and your GitHub login."),
+                _("Every command runs without asking, with your rights on this computer and your GitHub login."),
                 _("Nothing protects you from a malicious instruction read in a file, a PR or a web page."),
                 _("Anthropic reserves this mode for isolated machines."),
                 _("The project's prohibitions (push to main, force push, PR merge, account change) are still applied to "
@@ -6055,7 +6055,7 @@ def add_account(token, glob):
             'autocapitalize="off" placeholder="%s"></div>'
             '<div class="rangee" style="margin-top:var(--e3)"><button class="bouton plein" type="submit">%s</button></div>'
             "</form></li></ul>"
-            % (ic("resolu", "c-calme"), _("The account signed in on this Mac"),
+            % (ic("resolu", "c-calme"), _("The account signed in on this computer"),
                _("Save the account Claude Code is signed in with right now. To do once, for your first account."),
                e(token), _("Save this account"),
                ic("plus", "c-calme"), _("Another account"),
@@ -6135,7 +6135,7 @@ def new_project(view, token, glob, result=None, settings=None, default_prompt=""
     """view : {path, short, parent, entries, kind, repos, name, taken, recents}. Choisir un dossier, puis l'installer."""
     out = [header("/", _("All projects"), _("Add a project")),
            '<p class="intro">%s</p>' % _("A project is a git repository, or a folder that holds several repositories. Pick it on this "
-                                         "Mac, in your home folder. A folder without a repository can become one.")]
+                                         "computer, in your home folder. A folder without a repository can become one.")]
     if result is not None:
         ok, lines = result
         action = ""
@@ -6330,7 +6330,7 @@ def memory_request(slug, zone, rel, token, ask, whole=False):
         return ""
     if ask == "terminal":
         return ('<p class="vide" style="margin-top:var(--e6)">%s</p>'
-                % _("The coordinator runs in a terminal on the Mac: ask it for the change there."))
+                % _("The coordinator runs in a terminal on the computer: ask it for the change there."))
     label = (_("Tell the coordinator what to change or delete in the memory") if whole
              else _("Or tell the coordinator what to change or delete in it"))
     hint = (_("The coordinator is not started: it will be started to handle your request, and it uses tokens as soon as it works.")
@@ -6367,8 +6367,8 @@ def form_fix(slug, rel, token, ask, asked, many=0):
         return (_("Asked of the coordinator %s: it takes care of it in its turn, and the note disappears once everything is in order.") % when,
                 '<a class="lien-discret" href="/p/%s/coordinateur">%s</a>' % (e(slug), _("See its thread")))
     if ask == "terminal":
-        return (_("The coordinator runs in a terminal on the Mac: ask it there to reformat them.") if many > 1
-                else _("The coordinator runs in a terminal on the Mac: ask it there to reformat it.")), ""
+        return (_("The coordinator runs in a terminal on the computer: ask it there to reformat them.") if many > 1
+                else _("The coordinator runs in a terminal on the computer: ask it there to reformat it.")), ""
     if not token or ask not in ("send", "start"):
         return "", ""
     hint = (_("The coordinator is not started: it will be started for this, and it uses tokens as soon as it works.")
@@ -6464,7 +6464,7 @@ def context(slug, info, token, glob, note="", now=None):
 
     rows = []
     for link in info.get("linked") or []:
-        state = (_("Read in place on this Mac: %s") if link["exists"] else _("Not found on this Mac: %s")) % e(link["short"])
+        state = (_("Read in place on this computer: %s") if link["exists"] else _("Not found on this computer: %s")) % e(link["short"])
         rows.append('<li><a class="ligne va" href="%s">%s<span class="ligne-titre">%s</span>%s'
                     '<span class="ligne-statut libre coupe">%s</span></a></li>'
                     % (file_href(slug, link["zone"], ""), ic("dossier", "c-calme" if link["exists"] else "c-rouge"), e(link["name"]),
@@ -6502,10 +6502,10 @@ def context(slug, info, token, glob, note="", now=None):
     n_total = info.get("total", 0)
     total_text = glue("%s %s" % (i18n.thousands(n_total), i18n.form(n_total, "file or folder", "files and folders")))
     out.append('<p class="bloc-pied">%s</p>'
-               % ((_("%s in the files and artifacts, with no limit on their number. Search covers them on the Mac, without "
+               % ((_("%s in the files and artifacts, with no limit on their number. Search covers them on the computer, without "
                      "tokens, except logs and raw data.")
                    if info.get("complete", True) else
-                   _("More than %s in the files and artifacts, with no limit on their number. Search covers them on the Mac, "
+                   _("More than %s in the files and artifacts, with no limit on their number. Search covers them on the computer, "
                      "without tokens, except logs and raw data."))
                   % total_text))
     return page(_("Context, %s") % slug, "\n".join(out), glob, script=True, now=now)
@@ -6611,7 +6611,7 @@ def rag_section(slug, rag, token, now):
             '%s<ul class="panneau serre">%s</ul><p class="bloc-pied">%s</p></details>'
             % (_("Search in the base"), ic("chevron", "chevron"), "".join(out), "".join(rows),
                _("The coordinator and the children search the memory, the files and the artifacts by keywords and by meaning, "
-                 "on the Mac and without tokens. The front keeps the base up to date every ten minutes.")))
+                 "on the computer and without tokens. The front keeps the base up to date every ten minutes.")))
 
 
 def files_text(n):
@@ -6624,8 +6624,8 @@ def sort_page(slug, scan, token, glob, note=""):
     out = [header("/p/%s/contexte" % slug, _("Back to the project context"), _("Sort the artifacts")),
            '<p class="intro">%s</p>'
            % _("Besides their reports, the children leave in the artifacts logs, raw measurements, temporary folders and exact "
-               "copies. What you tick goes to the project trash, on the Mac: nothing is deleted, you can put it back from the "
-               "Finder, and search no longer sees it.")]
+               "copies. What you tick goes to the project trash, on the computer: nothing is deleted, you can put it back from the "
+               "folder, and search no longer sees it.")]
     if note:
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
     groups = scan.get("groups") or []
@@ -6696,7 +6696,7 @@ def consolidate_page(slug, info, ask, token, glob):
                "pitfalls and their solution, references (PRs, files, commands);"),
              _("the step-by-step story, already in git and in the PRs, is dropped;"),
              _("the memories of the tasks in progress, your rules (feedback) and the references stay as they are;"),
-             _("each merged file goes to the project trash, on the Mac: nothing is deleted;"),
+             _("each merged file goes to the project trash, on the computer: nothing is deleted;"),
              _("the MEMORY.md index is rewritten under its limit.")]
     out.append('<div class="panneau panneau-texte">%s</div>' % bullet_list(steps))
     asked = info.get("asked")
@@ -6705,7 +6705,7 @@ def consolidate_page(slug, info, ask, token, glob):
         action = notice("run", _("Asked of the coordinator %s") % when, _("It works on it in its thread, in several turns if needed."),
                         '<a class="lien-discret" href="/p/%s/coordinateur">%s</a>' % (e(slug), _("See its thread")))
     elif ask == "terminal":
-        action = notice("", _("The coordinator runs in a terminal on the Mac"), _("Ask it there to consolidate the memory."))
+        action = notice("", _("The coordinator runs in a terminal on the computer"), _("Ask it there to consolidate the memory."))
     elif token and ask in ("send", "start"):
         hint = (_("The coordinator is not started: it will be started for this.") if ask == "start" else
                 _("The coordinator takes care of it on its next turn."))
@@ -6761,7 +6761,7 @@ def folder(slug, zone, rel, label, dirs, files, glob, now=None, token="", note="
                       ic("dossier", "c-calme"), _("New folder"), e(slug), common, _("Folder name"), _("Folder name"), _("Create")))
     if zone in ("fichiers", "artefacts") and parts and token:
         label = ('%s<span class="ligne-titre c-rouge">%s</span><span class="ligne-statut libre">%s</span>'
-                 % (ic("corbeille", "c-rouge"), _("Remove this folder"), _("It goes to the project trash, on the Mac.")))
+                 % (ic("corbeille", "c-rouge"), _("Remove this folder"), _("It goes to the project trash, on the computer.")))
         out.append('<ul class="panneau action-seule"><li>%s</li></ul>'
                    % post_button("/p/%s/fichier" % slug, label, token, (("z", zone), ("f", "/".join(parts)), ("action", "retirer")), "ligne"))  # i18n-ok : adresse
     return page(parts[-1] if parts else label, "\n".join(out), glob, now=now)
@@ -6964,7 +6964,7 @@ def memory_import(slug, token, glob, report=None):
                    % notice("ok", _("Import finished"), bullet_list(report[-40:]),
                             '<a class="bouton plein" href="/p/%s/contexte">%s</a>' % (e(slug), _("See the context"))))
     replace = ('<label class="coche"><input type="checkbox" name="remplacer" value="on"><span>%s</span></label>'
-               % _("Replace files with the same name, MEMORY.md included. The old ones go to the project trash, on the Mac."))
+               % _("Replace files with the same name, MEMORY.md included. The old ones go to the project trash, on the computer."))
     out.append('<ul class="lignes formulaire">'
                '<li class="ligne">%s<h2 class="ligne-titre large">%s</h2>'
                '<p class="ligne-statut libre">%s</p>'
@@ -6982,7 +6982,7 @@ def memory_import(slug, token, glob, report=None):
                % (ic("memoire", "c-calme"), _("From this device"),
                   _("Some .md or .txt files, as many as you like, 30 MB at most at a time."), e(slug), e(token),
                   _("Memory files"), replace, _("Import these files"),
-                  ic("dossier", "c-calme"), _("From a folder on this Mac"),
+                  ic("dossier", "c-calme"), _("From a folder on this computer"),
                   _("All the .md and .txt files in the folder are imported, without its subfolders."), e(slug), e(token),
                   _("Folder path"), replace, _("Import this folder")))
     return page(_("Import memory, %s") % slug, "\n".join(out), glob)
@@ -6993,7 +6993,7 @@ def add_context(slug, linked, token, glob):
     out = [header("/p/%s/contexte" % slug, _("Back to the project context"), _("Add context")),
            '<p class="intro">%s</p>'
            % (_("What you add here, the children of the project %s query when needed, by keywords and by meaning. Everything is "
-                "indexed on the Mac, without tokens, and with no limit on the number of items.") % e(slug))]
+                "indexed on the computer, without tokens, and with no limit on the number of items.") % e(slug))]
     rows = ['<li class="ligne">%s<h2 class="ligne-titre large">%s</h2>'
             '<p class="ligne-statut libre">%s</p>'
             '<form class="ligne-suite" method="post" action="/p/%s/connaissances" enctype="multipart/form-data">'
@@ -7032,7 +7032,7 @@ def add_context(slug, linked, token, glob):
             '<input class="saisie" id="l-chemin" type="text" name="chemin" required placeholder="~/Git/documentation" '
             'autocomplete="off" autocapitalize="none" spellcheck="false"></div>'
             '<div class="rangee" style="margin-top:var(--e3)"><button class="bouton" type="submit">%s</button></div></form></li>'
-            % (ic("dossier", "c-calme"), _("Link a folder on this Mac"),
+            % (ic("dossier", "c-calme"), _("Link a folder on this computer"),
                _("It is read in place: nothing is copied, and its changes are followed."), e(slug), e(token),
                _("Folder path"), _("Link this folder"))]
     out.append('<ul class="lignes formulaire">%s</ul>' % "".join(rows))
@@ -7052,7 +7052,7 @@ def trust(view, flow, token, glob, slug=None, banner=None):
     out = [header(back, _("Back"), _("Approve repositories")),
            '<p class="intro">%s</p>'
            % _("Claude Code only starts a session in a folder after asking you whether you trust it. The front shows you its dialog "
-               "as it appears on the Mac. You answer, and Claude Code records your answer.")]
+               "as it appears on the computer. You answer, and Claude Code records your answer.")]
     if flow and flow["state"] in ("done", "declined", "failed") and flow.get("message"):
         kind = {"done": "ok", "failed": "bad"}.get(flow["state"], "")
         out.append('<ul class="lignes haut">%s</ul>' % notice(kind, e(flow["message"])))
@@ -7100,7 +7100,7 @@ def github_repos(view, repos, found, total, error, query, have, job, token, glob
     back = "/p/%s/reglages" % slug if slug else "/projets/nouveau?dossier=%s" % here  # i18n-ok : adresse
     out = [header(back, _("Back"), _("GitHub repositories")),
            '<p class="intro">%s</p>'
-           % (_("Your repositories and those of your organizations, read by the <code>gh</code> command on this Mac. The ones you "
+           % (_("Your repositories and those of your organizations, read by the <code>gh</code> command on this computer. The ones you "
                 "tick are cloned into <code>%s</code>: the coordinator and the children then work in them.") % e(view["short"]))]
     refresh = 0
     if job:
@@ -7234,7 +7234,7 @@ def new_repo(view, job, token, glob):
     elif identity_bad:
         body.append('<ul class="lignes haut">%s</ul>'
                     % notice("bad", _("Git does not know your name and address yet"),
-                             _('On the Mac: <code>git config --global user.name "Your name"</code> then '
+                             _('On the computer: <code>git config --global user.name "Your name"</code> then '
                                "<code>git config --global user.email you@address</code>.")))
     if gh_error:
         body.append('<ul class="lignes haut">%s</ul>'
@@ -7442,7 +7442,7 @@ def custom_view(slug, info, token, glob, note="", ask="send", wish="", sandbox="
         out.append('<ul class="lignes haut">%s</ul>' % notice("ok", e(note)))
     if ask == "terminal":
         request = ('<p class="vide" style="margin-top:var(--e4)">%s</p>'
-                   % _("The coordinator runs in a terminal on the Mac: ask it for the view there."))
+                   % _("The coordinator runs in a terminal on the computer: ask it for the view there."))
     else:
         button = _("Redo the view") if info else _("Create the view")
         hint = (" " + _("The coordinator is not started: it will be started to take care of it.") if ask == "start" else "")
@@ -7771,7 +7771,7 @@ def auto_event(item, labels):
     if kind == "helie-exit":
         last = [x for x in auto_list(item.get("stderr")) if x]
         if item.get("missing"):  # message d'Helie (introuvable, ou présent mais impossible à lancer), déjà nettoyé
-            return (auto_text(last[-1], 300) if last else _("claude-swap cannot be found on this Mac")), "attend"  # i18n-ok : nom d'icône
+            return (auto_text(last[-1], 300) if last else _("claude-swap cannot be found on this computer")), "attend"  # i18n-ok : nom d'icône
         code = auto_num(item.get("code"))
         head = _("claude-swap stopped (code %d)") % code if code is not None else _("claude-swap stopped")
         return (_("%s; last line%s") % (head, auto_detail(last[-1])) if last else head), "attend"  # i18n-ok : nom d'icône
@@ -7923,7 +7923,7 @@ def autoswitch(info, token, glob, can_act=False, note="", error="", now=None, er
                    "as with a manual change."))
     items = []
     if auto_num(info.get("other")) is not None:
-        items.append(notice("pause", _("Another cswap auto is running on this Mac (pid %d): two automatic switches would get in "
+        items.append(notice("pause", _("Another cswap auto is running on this computer (pid %d): two automatic switches would get in "
                                        "each other's way.") % info["other"]))
     try:
         items += auto_state(info, labels, now)

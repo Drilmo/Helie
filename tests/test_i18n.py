@@ -20,7 +20,7 @@ import planning  # noqa: E402
 
 # Les programmes entièrement traduits ; chaque étape de la traduction en ajoute.
 DONE = ["planning.py", "i18n.py", "front.py", "stats.py", "memfile.py", "customview.py", "kb", "planmcp.py", "accounts.py",
-        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh", "i18n.sh"]
+        "autoswitch.py", "codestats.py", "webpush.py", "ui.py", "install-coordinator.sh", "front.sh", "i18n.sh", "service.sh"]
 DONE += [p for p in i18n_check.PROGRAMS if p.startswith("templates" + os.sep)]  # the coord/ scripts
 
 
@@ -239,6 +239,17 @@ class Units(unittest.TestCase):
         self.assertEqual(ui.lapse(3 * 3600), "3 h")
         self.assertEqual(i18n.upper_first("every Monday at 9:00"), "Every Monday at 9:00")
         self.assertEqual(i18n.upper_first(""), "")
+
+
+class Computer(unittest.TestCase):
+    def test_the_mac_is_named_only_for_what_macos_alone_does(self):
+        """Helie tourne aussi sous Linux : ailleurs, c'est « this computer »."""
+        alone = ("iMessage", "Messages", "MacParakeet", "macparakeet", "AppleScript", "macOS", "brew", "keychain")
+        with open(os.path.join(ROOT, "locales", "fr.json"), encoding="utf-8") as f:
+            texts = json.load(f)
+        self.assertEqual([k for k in texts if "Finder" in k], [])
+        self.assertEqual([k for k in texts if "Mac" in k.split() + k.replace("'", " ").replace(".", " ").split()
+                          and not any(w in k for w in alone)], [])
 
 
 class Display(unittest.TestCase):

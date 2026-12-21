@@ -22,7 +22,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CTX = "\x04"
 PROGRAMS = ["helie/cli.py", "front.py", "ui.py", "stats.py", "codestats.py", "accounts.py", "autoswitch.py", "planning.py",
-            "customview.py", "memfile.py", "planmcp.py", "webpush.py", "i18n.py", "kb", "front.sh", "i18n.sh",
+            "customview.py", "memfile.py", "planmcp.py", "webpush.py", "i18n.py", "kb", "front.sh", "i18n.sh", "service.sh",
             "install-coordinator.sh"]
 # The coord/ scripts the installer writes into each project (bash and Python). The agents and the workflow
 # (templates/agents, templates/workflows) are instructions for the sessions, not checked here.

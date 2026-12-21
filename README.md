@@ -173,14 +173,21 @@ Linux support is new: expect rough edges, and please report them.
 - Install Helie with `uv tool install helie` or `pipx install helie`, never with `pip` on a recent Ubuntu or Debian,
   which refuses it. If `helie` or `claude` is then not found, run `pipx ensurepath` (with pipx) or
   `uv tool update-shell` (with uv), then open a new terminal.
-- On a machine shared by several accounts, each account needs its own front port: set `FRONT_PORT` in
-  `~/.claude-coord/_front/config.env`, run `helie refresh` (it forbids that port to your sessions), then
-  `helie front start`.
-- Not available on Linux: dictation and iMessage notifications. Not yet: automatic restart and sleep prevention, so
-  start the front and the supervisor again after a restart of the computer (`coord/start-coordinator.sh`), and keep
-  the computer from sleeping yourself.
-- If your sessions stop when you log out, `loginctl enable-linger "$USER"` (with `sudo` if refused): systemd then
-  keeps your user's processes once you have logged out.
+- On a machine shared by several accounts, each account needs its own front port: run `helie front stop`, set
+  `FRONT_PORT` in `~/.claude-coord/_front/config.env`, then run `helie refresh` (it forbids that port to your
+  sessions) and `helie front start`.
+- Not available on Linux: dictation and iMessage notifications.
+- Automatic restart uses `systemd --user` (systemd 240 or later): the front and each project's supervisor come back
+  after a crash and when you log in again. Without it (container, WSL without systemd, OpenRC), they start as plain
+  processes: run `coord/start-coordinator.sh` again after a restart of the computer.
+- The services keep the `PATH`, proxy, certificate and language variables of the terminal that last ran `start`
+  (`coord/watch.sh start`, `coord/front.sh start`), and the desktop's SSH agent. Run it again after changing them, then
+  `coord/front.sh restart`. Sessions launched by the front have no SSH agent of an SSH login: prefer HTTPS remotes
+  (`gh auth setup-git`).
+- When you log out, systemd stops everything your account runs. On a server you reach over SSH, keep it running with
+  `loginctl enable-linger "$USER"` (with `sudo` if refused); Helie tells you but never turns it on for you.
+- Sleep: the supervisor asks `systemd-inhibit` to block idle and sleep. A machine without a desktop, or without
+  polkit, may refuse one or both: check with `systemd-inhibit --list`.
 - On a machine you reach over SSH, the front listens on that machine only: open a tunnel from your computer with
   `ssh -L 8765:127.0.0.1:8765 user@machine`, then open <http://127.0.0.1:8765> (`helie front open` prints the
   command).
@@ -253,7 +260,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `AUTO_MERGE` | `off` | `on`: the supervisor merges a finished PR whose CI is green, or that has no CI ([details](#merging-pull-requests)) |
 | `MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase` |
 | `FRONT` | `on` | the front shared by all your projects |
-| `AUTOSTART` | `on` | macOS: the supervisor and the front start again on their own when you log in |
+| `AUTOSTART` | `on` | macOS, and Linux with systemd: the supervisor and the front start again on their own when you log in |
 | `HELIE_LANG` | the language already chosen, else the system's | `en` or `fr`; the front's "Language" setting takes over afterwards |
 
 ### What the installation writes on your machine
@@ -266,10 +273,22 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 | `~/.claude-coord/_bin/` | the shared programs: front, search, statistics…, and a copy of the installer with its files, which the front runs to add a project |
 | `~/.claude-coord/_front/` | the front's data (or the `HELIE_DATA` folder) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | macOS: automatic start of the front and of the supervisor, written when they first start |
+| `~/.config/systemd/user/helie-front.service`, `helie-watch-<project>.service` | Linux: the same, as systemd user units; each has a folder `….service.d/` with the variables kept from your terminal (readable by you only), and a link in `default.target.wants/` |
 
 The front adds only its own publication to Tailscale (`tailscale serve`, port 8443), and removes it when it stops.
 `coord/front.sh stop` stops the front, and `coord/watch.sh stop` the project's supervisor (each project has its own);
-on macOS, both remove their start-up registration.
+on macOS and Linux, both remove their start-up registration.
+
+### Uninstall
+
+1. In each project, stop the supervisor (`coord/watch.sh stop`), then once stop the front (`coord/front.sh stop`):
+   this removes the start-up registrations and the Tailscale publication.
+2. Remove the command: `uv tool uninstall helie` (or `pipx uninstall helie`).
+3. Delete what you no longer want: `<project>/coord/`, the agents and workflow in `.claude/`, and `~/.claude-coord/`
+   (it holds your plans, memory and knowledge).
+
+To remove a single project, delete it from its page in the front: that also stops its supervisor, which otherwise keeps
+looking for the project's folder.
 
 ## Security
 

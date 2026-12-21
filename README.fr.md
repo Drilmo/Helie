@@ -172,14 +172,22 @@ La prise en charge de Linux est récente : attends-toi à des défauts, et signa
 - Installe Helie avec `uv tool install helie` ou `pipx install helie`, jamais avec `pip` sur un Ubuntu ou un Debian
   récent, qui le refuse. Si `helie` ou `claude` est ensuite introuvable, lance `pipx ensurepath` (avec pipx) ou
   `uv tool update-shell` (avec uv), puis ouvre un nouveau terminal.
-- Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : règle `FRONT_PORT` dans
-  `~/.claude-coord/_front/config.env`, lance `helie refresh` (il interdit ce port à tes sessions), puis
-  `helie front start`.
-- Absents sous Linux : la dictée et les notifications iMessage. Pas encore là : le redémarrage automatique et le
-  blocage de la mise en veille. Après un redémarrage de l'ordinateur, relance donc le front et le superviseur
-  (`coord/start-coordinator.sh`), et empêche toi-même la mise en veille.
-- Si tes sessions s'arrêtent quand tu te déconnectes, `loginctl enable-linger "$USER"` (avec `sudo` en cas de
-  refus) : systemd garde alors les processus de ton compte après la déconnexion.
+- Sur une machine partagée par plusieurs comptes, chacun a besoin de son port pour le front : lance `helie front stop`,
+  règle `FRONT_PORT` dans `~/.claude-coord/_front/config.env`, puis lance `helie refresh` (il interdit ce port à tes
+  sessions) et `helie front start`.
+- Absents sous Linux : la dictée et les notifications iMessage.
+- Le redémarrage automatique passe par `systemd --user` (systemd 240 ou plus) : le front et le superviseur de chaque
+  projet reviennent après une panne et à ta prochaine connexion. Sans lui (conteneur, WSL sans systemd, OpenRC), ils
+  partent en simples processus : relance `coord/start-coordinator.sh` après un redémarrage de l'ordinateur.
+- Les services gardent le `PATH`, le proxy, les certificats et la langue du terminal qui a lancé `start` en dernier
+  (`coord/watch.sh start`, `coord/front.sh start`), et l'agent SSH du bureau. Relance-le après les avoir changés, puis
+  `coord/front.sh restart`. Les sessions lancées par le front n'ont pas l'agent SSH d'une connexion SSH : préfère des
+  dépôts en HTTPS (`gh auth setup-git`).
+- Quand tu te déconnectes, systemd arrête tout ce que ton compte fait tourner. Sur un serveur joint par SSH, garde-le
+  avec `loginctl enable-linger "$USER"` (avec `sudo` en cas de refus) ; Helie le signale mais ne l'active jamais à ta
+  place.
+- Veille : le superviseur demande à `systemd-inhibit` de bloquer l'inactivité et la veille. Une machine sans bureau,
+  ou sans polkit, peut refuser l'une ou les deux : vérifie avec `systemd-inhibit --list`.
 - Sur une machine jointe par SSH, le front n'écoute que sur cette machine : ouvre un tunnel depuis ton ordinateur
   avec `ssh -L 8765:127.0.0.1:8765 utilisateur@machine`, puis ouvre <http://127.0.0.1:8765> (`helie front open`
   affiche la commande).
@@ -252,7 +260,7 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `AUTO_MERGE` | `off` | `on` : le superviseur fusionne une PR terminée dont la CI est verte, ou qui n'a pas de CI ([détails](#fusion-des-pull-requests)) |
 | `MERGE_METHOD` | `squash` | `squash`, `merge` ou `rebase` |
 | `FRONT` | `on` | le front commun à tous tes projets |
-| `AUTOSTART` | `on` | macOS : le superviseur et le front repartent seuls à l'ouverture de ta session |
+| `AUTOSTART` | `on` | macOS, et Linux avec systemd : le superviseur et le front repartent seuls à l'ouverture de ta session |
 | `HELIE_LANG` | la langue déjà choisie, sinon celle du système | `fr` ou `en` ; le réglage « Langue » du front prend ensuite le relais |
 
 ### Ce que l'installation écrit sur ta machine
@@ -265,10 +273,22 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 | `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques…, et une copie de l'installeur avec ses fichiers, que le front lance pour ajouter un projet |
 | `~/.claude-coord/_front/` | les données du front (ou le dossier `HELIE_DATA`) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | macOS : le démarrage automatique du front et du superviseur, écrit à leur premier lancement |
+| `~/.config/systemd/user/helie-front.service`, `helie-watch-<projet>.service` | Linux : la même chose, en unités utilisateur systemd ; chacune a un dossier `….service.d/` avec les variables retenues de ton terminal (lisible par toi seul), et un lien dans `default.target.wants/` |
 
 Le front n'ajoute à Tailscale que sa propre publication (`tailscale serve`, port 8443), et la retire à l'arrêt.
 `coord/front.sh stop` arrête le front, et `coord/watch.sh stop` le superviseur du projet (chaque projet a le sien) ;
-sur macOS, tous deux retirent leur inscription au démarrage.
+sur macOS et Linux, tous deux retirent leur inscription au démarrage.
+
+### Désinstaller
+
+1. Dans chaque projet, arrête le superviseur (`coord/watch.sh stop`), puis une fois le front (`coord/front.sh stop`) :
+   cela retire les inscriptions au démarrage et la publication Tailscale.
+2. Retire la commande : `uv tool uninstall helie` (ou `pipx uninstall helie`).
+3. Supprime ce que tu ne veux plus : `<projet>/coord/`, les agents et le workflow de `.claude/`, et `~/.claude-coord/`
+   (il contient tes plans, ta mémoire et tes connaissances).
+
+Pour retirer un seul projet, supprime-le depuis sa page dans le front : cela arrête aussi son superviseur, qui sinon
+continue de chercher le dossier du projet.
 
 ## Sécurité
 

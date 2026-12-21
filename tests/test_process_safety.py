@@ -20,7 +20,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Programmes extérieurs que les scripts pourraient appeler : ici, des doublures qui ne font rien et échouent.
-STUBS = ("launchctl", "tailscale", "caffeinate", "graphify", "claude", "gh", "cswap")
+STUBS = ("launchctl", "systemctl", "tailscale", "caffeinate", "graphify", "claude", "gh", "cswap")
 
 
 def read(*parts):
@@ -168,7 +168,7 @@ class Shell(unittest.TestCase):
         env = dict(self.env, PATH=self.path_without_curl(), http_proxy="http://127.0.0.1:1")
         rc, out = self.run_sh(os.path.join(ROOT, "front.sh"), "status", env=env)
         self.assertEqual(rc, 0, out)
-        self.assertIn("Front running on this Mac", out)
+        self.assertIn("Front running on this computer", out)
 
     def test_installer_front_here_without_curl(self):
         port = self.healthz_server()
