@@ -254,6 +254,16 @@ def parent_of(pid):
     return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
 
 
+def exists(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def alive_with(pid, *words):
     """Le processus vit-il, et sa ligne de commande contient-elle tous ces morceaux ? (Un pid réutilisé par un
     autre programme ne compte pas.)"""
@@ -362,7 +372,10 @@ class Runner:
         if not alive_with(old, "cswap", "auto --json"):
             return
         parent = parent_of(old)
-        if parent is None or alive_with(parent, "autoswitch.py run"):  # parent illisible (ps trop lent) : dans le doute, rien
+        if parent is None:  # ps trop lent : dans le doute, rien
+            return
+        command = command_of(parent)
+        if "autoswitch.py run" in command or (not command and parent > 1 and exists(parent)):  # un `run`, ou illisible
             return
         log(_("cswap auto left over from a previous launch (pid %s): stopping it") % old)
         try:

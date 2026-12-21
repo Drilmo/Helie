@@ -4895,6 +4895,9 @@ def child_names(coord):
         return []
 
 
+CLEAN_BUSY = 75  # PASS_BUSY d'overview.py : un autre passage du superviseur tourne encore
+
+
 def delete_child(root, coord, name):
     """Supprime la session et le dossier de travail d'un enfant, puis range son dossier à la corbeille du projet.
     Claude Code refuse de lui-même s'il reste du travail non committé ou non poussé : rien n'est forcé."""
@@ -4902,9 +4905,11 @@ def delete_child(root, coord, name):
     if s is not None:
         if activity_of(s) == "busy":
             return False, _("It is working: stop its session first.")
-        _rc, out = run_script(["bash", os.path.join(root, "coord", "clean-children.sh"), name], root, timeout=200)
+        rc, out = run_script(["bash", os.path.join(root, "coord", "clean-children.sh"), name], root, timeout=200)
         sessions(force=True)
         if find_session(root, name, force=True) is not None:
+            if rc == CLEAN_BUSY:  # Claude Code n'a pas été appelé : ne pas l'accuser d'un refus
+                return False, _("Another pass of the supervisor is still running: nothing was deleted, try again in a minute.")
             return False, (_("Claude Code refused to delete its session, usually because there is uncommitted or unpushed "
                             "work left. ") + " ".join(scrub(out).split())[-200:])
     folder = os.path.join(coord, "children", name)

@@ -1087,6 +1087,7 @@ def launch_info(cfg, now):
 
 
 PASS_WAIT = 60  # secondes laissées à un autre passage pour finir
+PASS_BUSY = 75  # code de sortie d'un « --clean » qui n'a rien fait parce qu'un autre passage tourne encore (lu par le front)
 
 
 def lock_pass(coord):
@@ -1125,6 +1126,7 @@ def main():
     if lock is None:
         if force_clean:  # demandé à la main ou par le front : dire pourquoi rien n'a été supprimé
             print(_("Another pass of the supervisor is still running: nothing was deleted, try again in a minute."))
+            sys.exit(PASS_BUSY)
         return
     auto_clean = cfg.get("AUTO_CLEAN", "on") == "on"
     auto_merge = cfg.get("AUTO_MERGE", "off") == "on"

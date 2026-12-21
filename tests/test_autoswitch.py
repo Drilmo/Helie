@@ -1022,6 +1022,17 @@ class TestRobust(Base):
             r.kill_orphan()
         kill.assert_not_called()
 
+    def test_cswap_kept_when_its_parents_command_cannot_be_read(self):
+        """Le parent vit, mais ps n'a pas rendu sa commande à temps : c'est peut-être un `run`."""
+        r = auto.Runner.__new__(auto.Runner)
+        with mock.patch.object(auto, "status", lambda: {"cswapPid": 4242}), \
+                mock.patch.object(auto, "alive_with", lambda pid, *w: pid == 4242), \
+                mock.patch.object(auto, "parent_of", lambda pid: os.getpid()), \
+                mock.patch.object(auto, "command_of", lambda pid: ""), \
+                mock.patch.object(auto, "log") as log:
+            r.kill_orphan()
+        log.assert_not_called()
+
     def test_cswap_with_any_other_parent_killed_at_start(self):
         """Sous systemd --user, un orphelin n'est pas repris par le processus 1 : tout parent autre qu'un `run` compte."""
         child = subprocess.Popen([self.cswap, "auto", "--json"], env=self.env, stdout=subprocess.DEVNULL,

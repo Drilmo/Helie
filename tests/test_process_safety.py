@@ -1,7 +1,10 @@
 """Sûreté des processus : fichiers pid périmés, machines sans curl, un seul passage du superviseur, mesure du
 processeur sous Linux, remplacement atomique par l'installeur."""
+import contextlib
 import fcntl
 import http.server
+import importlib.util
+import io
 import os
 import re
 import shutil
@@ -119,6 +122,7 @@ class Shell(unittest.TestCase):
         root = os.path.join(self.tmp, name)
         coord = os.path.join(root, "coord")
         write(os.path.join(coord, "watch.sh"), read("templates", "coord", "watch.sh"))
+        write(os.path.join(coord, "i18n.sh"), read("i18n.sh"))  # le bash 3.2 de macOS s'arrête s'il manque
         write(os.path.join(coord, "overview.py"), "")
         write(os.path.join(coord, "config.env"), "COORD_DIR='%s'\nWATCH_INTERVAL='1'\nFRONT='off'\n" % coord)
         return root
@@ -181,6 +185,7 @@ class Shell(unittest.TestCase):
     def test_front_starts_in_its_own_session(self):
         app = os.path.join(self.tmp, "app")
         write(os.path.join(app, "front.sh"), read("front.sh"))
+        write(os.path.join(app, "i18n.sh"), read("i18n.sh"))
         write(os.path.join(app, "front.py"), "\n".join([
             "import http.server, sys",
             "class H(http.server.BaseHTTPRequestHandler):",
@@ -235,6 +240,14 @@ class InstallerWrites(unittest.TestCase):
                 self.assertEqual(os.stat(os.path.join(out, name)).st_mode & 0o777, 0o644, name)
 
 
+def load_front():
+    with tempfile.TemporaryDirectory() as data, mock.patch.dict(os.environ, {"HELIE_DATA": data, "HELIE_LANG": "en"}):
+        spec = importlib.util.spec_from_file_location("front_safety", os.path.join(ROOT, "front.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
 def overview():
     ns = {"__name__": "overview_test"}
     exec(compile(read("templates", "coord", "overview.py"), "overview.py", "exec"), ns)
@@ -265,6 +278,22 @@ class OnePass(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["overview.py", self.root]), mock.patch.dict(os.environ):
             self.assertIsNone(self.ns["main"]())
         self.assertEqual(os.listdir(self.coord), ["overview.lock"])
+
+    def test_a_refused_clean_says_so_and_the_front_does_not_blame_claude(self):
+        front = load_front()
+        self.held()
+        self.ns["PASS_WAIT"] = 0.2
+        with mock.patch.object(sys, "argv", ["overview.py", self.root, "--clean", "alice"]), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            self.ns["main"]()
+        self.assertEqual(stop.exception.code, front.CLEAN_BUSY)
+        with mock.patch.object(front, "find_session", lambda *a, **k: {"name": "alice"}), \
+                mock.patch.object(front, "activity_of", lambda s: "idle"), \
+                mock.patch.object(front, "sessions", lambda **k: []), \
+                mock.patch.object(front, "run_script", lambda *a, **k: (stop.exception.code, "")):
+            done, why = front.delete_child(self.root, self.coord, "alice")
+        self.assertFalse(done)
+        self.assertNotIn("Claude Code", why)
 
     def test_it_waits_for_the_other_pass_and_launched_programs_do_not_keep_the_lock(self):
         first = self.held()
