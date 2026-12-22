@@ -47,8 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `ALLOW_CMDS` given again to an installed project is applied.
 - `helie init` keeps `AUTO_CLEAN`, `AUTOSTART` and `FRONT` as they are in `coord/config.env`, and the last line of that file
   even when it has no line break.
-- When `claude agents` fails once, the front keeps the last list of sessions for up to ten minutes instead of showing
-  them all as gone.
+- `coord/watch.sh stop` stops every supervisor loop of its project, also one that a second loop had hidden.
 - The loop that publishes the front on Tailscale ends with its front: it can no longer publish a stopped front.
 - The front says in one line that its port is taken.
 - `helie refresh` forbids the front's port to your sessions however `FRONT_PORT` is written in `config.env` (without

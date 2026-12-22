@@ -859,16 +859,11 @@ def read_sessions():
             data = json.loads(out[start:]) if start >= 0 else []
         except ValueError:
             data = []
-        if rc and not data and time.time() - _SESS.get("good", 0) < 600:
-            # La commande a échoué (machine chargée, délai dépassé) : la dernière liste vaut mieux qu'une liste vide, qui
-            # ferait croire toutes les sessions disparues, puis revenues.
-            with _SESS_LOCK:
-                _SESS["t"] = time.time()
-                return _SESS["data"]
         with _SESS_LOCK:
             _SESS["data"], _SESS["t"] = data, time.time()
-            if not rc:
-                _SESS["good"] = _SESS["t"]
+            # lost : depuis quand la commande échoue (machine chargée, délai dépassé), 0 si elle répond. La liste est alors
+            # vide, et doit le rester : sur une liste périmée, on arrêterait une session au travail pour lui écrire.
+            _SESS["lost"] = (_SESS.get("lost") or _SESS["t"]) if rc and not data else 0
         try:  # gardée sur le disque : après un redémarrage du front, la première page n'attend pas la commande
             tmp = SESSIONS_KEPT + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1755,9 +1750,24 @@ def coordinator_waits(root, live, coord, data, wait=True):
         return "", False
     if wants_permission(s):
         return "permission", False
-    # Une question à propos d'un enfant qu'il te laisse : cet enfant la porte déjà, il n'y a qu'une réponse à donner.
-    told = any(c.get("relayBack") for c in (data or {}).get("children") or [])
-    return "" if told else "answer", False
+    return "" if told_by_child(coord, s, data) else "answer", False
+
+
+def told_by_child(coord, s, data):
+    """Vrai si un enfant porte déjà la question du coordinateur : il te l'a laissé (fichier TOI) pendant le tour qu'il vient
+    de finir, et cet enfant compte dans ce qui t'attend. Il n'y a alors qu'une réponse à donner."""
+    left = [c.get("name") for c in (data or {}).get("children") or []
+            if c.get("relayBack") and c.get("relayFrom") != "rappel" and c.get("group") == "En attente de toi"]  # i18n-ok : identifiants
+    reader = thread_reader(conversation_path(s.get("sessionId")))[0] if left else None
+    if not reader or not reader.turn_at:
+        return False
+    for name in left:
+        try:
+            if os.stat(os.path.join(coord, "children", name, "TOI")).st_mtime >= reader.turn_at:
+                return True
+        except (OSError, TypeError):
+            pass
+    return False
 
 
 class Texts(dict):
@@ -5442,6 +5452,8 @@ def notify_worker():
             if not notify_state()["on"]:
                 continue
             items = waiting_items()
+            if time.time() - (_SESS.get("lost") or 0) < 600:
+                continue  # sessions illisibles pour l'instant : ce qui attend semblerait parti, puis revenu, et serait redit
             seen = set(read_json(NOTIFIED) or [])
             fresh = [i for i in items if i["key"] not in seen]
             sent = set()

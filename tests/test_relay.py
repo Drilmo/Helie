@@ -160,10 +160,23 @@ class TestCoordinateurBloque(Base):
     def test_une_seule_attente_quand_il_te_laisse_un_enfant(self):
         self.act = "blocked"
         base = {"sessionId": "coord", "kind": "background", "state": "blocked", "pid": 1, "status": "idle"}
-        items, glob, _home = self.waits(base, group="En attente de toi", relayBack=True)
-        self.assertEqual((items, glob["waiting"]), ([], 1))
-        items, glob, _home = self.waits(dict(base, waitingFor="permission prompt"), group="En attente de toi", relayBack=True)
-        self.assertEqual(([i["key"] for i in items], glob["waiting"]), (["p/coordinateur/permission"], 2))
+        name = kid()["name"]
+        toi = os.path.join(self.coord, "children", name, "TOI")
+        os.makedirs(os.path.dirname(toi), exist_ok=True)
+        with open(toi, "w", encoding="utf-8") as f:
+            f.write("Postgres ou SQLite ?\n")
+        os.utime(toi, (5000, 5000))
+        prompt = dict(base, waitingFor="permission prompt")
+        for began, session, child, keys, count in (
+                (4000, base, {}, [], 1),  # il te l'a laissé pendant le tour qu'il vient de finir : une seule réponse à donner
+                (6000, base, {}, ["p/coordinateur/attend"], 2),  # il te l'a laissé hier : sa question est une autre
+                (0, base, {}, ["p/coordinateur/attend"], 2),  # conversation illisible : dans le doute, on le dit
+                (4000, base, {"relayFrom": "rappel"}, ["p/coordinateur/attend"], 2),
+                (4000, base, {"group": "Prêt pour relecture"}, ["p/coordinateur/attend"], 1),
+                (4000, prompt, {}, ["p/coordinateur/permission"], 2)):
+            with mock.patch.object(F, "thread_reader", lambda path: (mock.Mock(turn_at=began), "1")):
+                items, glob, _home = self.waits(session, **dict({"group": "En attente de toi", "relayBack": True}, **child))
+            self.assertEqual(([i["key"] for i in items], glob["waiting"]), (keys, count), (began, child))
 
     def test_la_demande_d_une_autre_session_ne_le_cache_pas(self):
         self.act = "blocked"
@@ -196,14 +209,32 @@ class TestListeDesSessions(unittest.TestCase):
         self.calls += 1
         return self.answers.pop(0)
 
-    def test_un_echec_garde_la_derniere_liste(self):
-        self.answers = [(0, '[{"name": "a"}]'), (124, "timed out"), (1, ""), (0, "[]"), (1, "")]
-        self.assertEqual(F.read_sessions(), [{"name": "a"}])
-        self.now += 300
-        self.assertEqual(F.read_sessions(), [{"name": "a"}])
-        self.now += 400  # en panne depuis plus de dix minutes : on ne sait plus
-        self.assertEqual(F.read_sessions(), [])
-        self.assertEqual((F.read_sessions(), F.read_sessions()), ([], []))
+    def test_un_echec_ne_rend_jamais_une_liste_perimee(self):
+        self.answers = [(0, '[{"name": "a"}]'), (124, "timed out"), (1, ""), (0, "[]")]
+        self.assertEqual((F.read_sessions(), F._SESS["lost"]), ([{"name": "a"}], 0))
+        self.now += 5
+        self.assertEqual((F.sessions(force=True), F._SESS["lost"]), ([], 1005.0))
+        self.now += 5
+        self.assertEqual((F.sessions(force=True), F._SESS["lost"]), ([], 1005.0))  # depuis la première fois
+        self.assertEqual((F.read_sessions(), F._SESS["lost"]), ([], 0))
+
+    def test_une_lecture_ratee_ne_fait_pas_redire_la_meme_chose(self):
+        waits = [{"key": "p/coordinateur/attend", "title": "t", "body": "b", "url": "/"}]
+        told, passes = [], iter([(waits, 0), ([], 1), (waits, 0), ([], 700), (waits, 0)])
+
+        def sleep(_s):
+            try:
+                self.items, ago = next(passes)
+            except StopIteration:
+                raise SystemExit  # la boucle n'arrête que les Exception
+            F._SESS["lost"] = self.now - ago if ago else 0
+        with mock.patch.object(F, "waiting_items", lambda: self.items), mock.patch.object(F.time, "sleep", sleep), \
+                mock.patch.object(F, "NOTIFIED", os.path.join(self.tmp, "notified.json")), \
+                mock.patch.object(F, "notify_state", lambda: {"on": True}), mock.patch.object(F, "notify_config", lambda: {}), \
+                mock.patch.object(F, "_NOTIFY_FAIL", {"t": 0}), \
+                mock.patch.object(F, "notify_all", lambda *a: told.append(a[3]) or (True, [])):
+            self.assertRaises(SystemExit, F.notify_worker)
+        self.assertEqual(len(told), 2)  # au passage 1 ; puis au 5, la panne ayant duré plus de dix minutes au 4
 
     def test_wait_false_n_attend_jamais_la_commande(self):
         self.answers = [(0, '[{"name": "a"}]')]

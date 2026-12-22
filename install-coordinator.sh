@@ -252,6 +252,15 @@ case "$NAMING" in
   guest)
     t "Warning: another folder uses the coordination of this project: %s. Run helie init there: it will get its own." "$OTHER_ROOT" ;;
 esac
+# Dossier personnel renommé : helie refresh transmet encore l'outil de l'ancien.
+if [ "$NAMING" = "home" ]; then
+  case "$KB_BIN" in
+    "$(dirname "$FORMER")"/*)
+      KB_BIN="$HOME/.claude-coord/_bin/kb"
+      FRONT_BIN_DIR="$(dirname "$KB_BIN")"
+      FRONT_SH="$FRONT_BIN_DIR/front.sh" ;;
+  esac
+fi
 # La vue personnalisée d'un projet se met à jour par cette commande, depuis le coordinateur et les enfants.
 VIEW_BIN="$FRONT_BIN_DIR/customview.py"
 # La mémoire du projet se tient par cette commande : fichiers à la forme convenue, index, vérification.
@@ -400,17 +409,39 @@ else
   WORKFLOWS_DIR=".claude/workflows"
 fi
 
+USER_RULES=""
+if [ -n "${ALLOW_CMDS:-}" ]; then
+  OLDIFS="$IFS"
+  IFS=','
+  set -f
+  for cmd in $ALLOW_CMDS; do
+    cmd="$(printf '%s' "$cmd" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [ -z "$cmd" ]; then continue; fi
+    case "$cmd" in
+      *\"*|*\\*)
+        set +f; IFS="$OLDIFS"
+        t "ALLOW_CMDS: double quotes and backslashes are not supported (%s)." "$cmd" >&2
+        exit 1 ;;
+    esac
+    USER_RULES="$USER_RULES
+Bash($cmd *)"
+  done
+  set +f
+  IFS="$OLDIFS"
+fi
+
+case "${HELIE_LANG:-en}" in
+  fr|en) ;;
+  *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
+esac
+
 # Ce dossier se servait de la coordination d'un autre projet (même nom de dossier, ou copie d'un projet installé) : il
 # reçoit la sienne. Ce qu'ils partageaient reste à l'autre, rien n'y est touché.
 FORMER_BASE=""  # avec FORMER, l'ancien dossier de coordination : ce que ses réglages nomment encore
-OUTDATED=""     # les lignes de coord/config.env à refaire
 if [ "$NAMING" = "home" ]; then
   FORMER_BASE="$(dirname "$FORMER")"
-  OUTDATED="COORD_DIR|KB_BIN|FRONT_SH|FRONT_DIR"
-  if [ "$PROJECT" != "$(prev PROJECT_NAME)" ]; then OUTDATED="$OUTDATED|PROJECT_NAME|COORD_NAME"; fi
   t "The coordination folder of this project was in a home folder that no longer exists (%s). It is now %s." "$FORMER" "$COORD_DIR"
 elif [ "$NAMING" = "split" ]; then
-  OUTDATED="COORD_DIR|PROJECT_NAME|COORD_NAME"
   # Son superviseur, inscrit ou non, écrirait encore dans l'ancien dossier. Pas par « coord/watch.sh stop » : celui d'une
   # version précédente arrêterait le programme noté dans l'ancien dossier, qui est peut-être celui de l'autre projet.
   if [ "$(uname -s)" = "Darwin" ]; then
@@ -434,17 +465,38 @@ elif [ "$NAMING" = "split" ]; then
 else
   FORMER=""
 fi
-if [ -n "$OUTDATED" ]; then  # remises plus bas, avec leur nouvelle valeur
-  kept="$(mktemp)"
-  grep -v -E "^($OUTDATED)=" coord/config.env > "$kept" || true
-  cat "$kept" > coord/config.env
-  rm -f "$kept"
-fi
 
 mkdir -p "$AGENTS_DIR" "$WORKFLOWS_DIR" coord "$(dirname "$KB_BIN")" "$FRONT_DIR" \
   "$COORD_DIR/project" "$COORD_DIR/children/_template" \
   "$COORD_DIR/knowledge" "$COORD_DIR/outputs" "$COORD_DIR/kb" "$COORD_DIR/graph"
 printf '%s\n' "$ROOT" > "$COORD_DIR/PROJECT_ROOT"  # à qui est ce dossier (naming.py)
+
+# Projet déplacé, copié ou séparé d'un autre : ses réglages nomment encore les anciens dossiers. coord/config.env vient en
+# dernier : c'est lui qui dit quel est l'ancien, si l'installation s'arrête en route et qu'on la relance.
+for settings in coord/child-settings.json coord/coordinator-settings.json; do
+  if [ -f "$settings" ] && python3 "$SRC/session_settings.py" move "$settings" "$ROOT" ${FORMER:+"$FORMER" "$COORD_DIR"} ${FORMER_BASE:+"$FORMER_BASE" "$HOME/.claude-coord"}; then
+    t "completed: %s (paths of this project)" "$settings"
+  fi
+done
+set_config() { # set_config <clé> <valeur> : change cette ligne de coord/config.env, à sa place
+  local kept
+  kept="$(mktemp)"
+  K="$1" V="$2" awk 'index($0, ENVIRON["K"] "=") == 1 { if (!n++) print ENVIRON["K"] "=\047" ENVIRON["V"] "\047"; next } { print }' coord/config.env > "$kept"
+  cat "$kept" > coord/config.env
+  rm -f "$kept"
+}
+if [ -n "$FORMER" ]; then
+  if [ "$PROJECT" != "$(prev PROJECT_NAME)" ]; then
+    set_config PROJECT_NAME "$PROJECT"
+    set_config COORD_NAME "coordinator-$(printf '%s' "$PROJECT" | tr -c 'A-Za-z0-9._-' '-')"
+  fi
+  if [ -n "$FORMER_BASE" ]; then
+    set_config KB_BIN "$KB_BIN"
+    set_config FRONT_SH "$FRONT_SH"
+    set_config FRONT_DIR "$FRONT_DIR"
+  fi
+  set_config COORD_DIR "$COORD_DIR"
+fi
 # Journaux, mémoire et liste des projets ne sont pas pour les autres comptes de la machine. Seulement notre
 # dossier : pas un autre choisi avec COORD_DIR ou HELIE_DATA, ni celui qu'un lien désigne.
 if [ -d "$HOME/.claude-coord" ] && [ ! -L "$HOME/.claude-coord" ] && [ -O "$HOME/.claude-coord" ]; then
@@ -454,10 +506,7 @@ fi
 # La langue d'Helie (fr ou en), commune à tous les projets : HELIE_LANG si tu la donnes, sinon celle déjà
 # choisie (fichier lang des données du front, que le front change aussi), sinon celle du système.
 if [ -n "${HELIE_LANG:-}" ]; then
-  case "$HELIE_LANG" in
-    fr|en) printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang" ;;
-    *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
-  esac
+  printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang"
 elif [ ! -s "$FRONT_DIR/lang" ]; then
   helie_system_lang > "$FRONT_DIR/lang"
 fi
@@ -480,6 +529,15 @@ nothing_new() { # nothing_new <nouvelle version> <en place> : vrai si un de tes 
     *settings.json) python3 "$SRC/session_settings.py" nothing-new "$1" "$2" ;;
     */config.env) ! grep -q -v -x -F -f "$2" "$1" ;;
     *) return 1 ;;
+  esac
+}
+
+stale_new() { # stale_new <fichier> : vrai si <fichier>.new, laissé par une installation précédente, n'a plus rien à apporter
+  case "$1" in
+    *settings.json) return 0 ;;  # refait à chaque installation ; un ancien peut nommer d'anciens dossiers
+    # Ces cinq réglages y étaient proposés à leur valeur d'origine, même quand tu avais choisi l'autre.
+    */config.env) ! grep -v -E "^(PR_WATCH='on'|WATCH_INTERVAL='60'|AUTO_CLEAN='on'|AUTOSTART='on'|FRONT='on')\$" "$1.new" | grep -q -v -x -F -f "$1" ;;
+    *) same_file "$1.new" "$1" ;;  # un autre profil, demandé puis pas encore comparé, reste proposé
   esac
 }
 
@@ -513,7 +571,8 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
     mv "$tmp" "$target"
     t "created: %s" "$target"
   elif same_file "$tmp" "$target" || nothing_new "$tmp" "$target"; then
-    rm -f "$tmp" "$target.new"  # et la proposition d'une installation précédente : elle n'a plus rien à apporter
+    rm -f "$tmp"
+    if [ -f "$target.new" ] && stale_new "$target"; then rm -f "$target.new"; fi
     t "unchanged: %s" "$target"
   else
     mv "$tmp" "$target.new"
@@ -713,27 +772,6 @@ if [ "$FRONT_ON" = "on" ]; then
 fi
 HOOKS_JSON="$(printf '  "hooks": {\n%s%s\n  },' "$HOOK_START" "$HOOK_ASK")"
 
-USER_RULES=""
-if [ -n "${ALLOW_CMDS:-}" ]; then
-  OLDIFS="$IFS"
-  IFS=','
-  set -f
-  for cmd in $ALLOW_CMDS; do
-    cmd="$(printf '%s' "$cmd" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-    if [ -z "$cmd" ]; then continue; fi
-    case "$cmd" in
-      *\"*|*\\*)
-        set +f; IFS="$OLDIFS"
-        t "ALLOW_CMDS: double quotes and backslashes are not supported (%s)." "$cmd" >&2
-        exit 1 ;;
-    esac
-    USER_RULES="$USER_RULES
-Bash($cmd *)"
-  done
-  set +f
-  IFS="$OLDIFS"
-fi
-
 # Contexte allégé : une session de projet n'a pas besoin des connecteurs claude.ai (Gmail, Drive…) ni de la mémoire
 # automatique de Claude Code, que la mémoire du projet remplace. Mesuré : environ 5 000 tokens de moins relus à
 # chaque appel (9 % du socle d'un enfant). Les connecteurs qu'un projet garde se choisissent depuis le front,
@@ -742,13 +780,6 @@ fi
 LIGHT_JSON='  "disableClaudeAiConnectors": true,
   "allowedMcpServers": [ { "serverName": "helie" } ],
   "autoMemoryEnabled": false,'
-
-# Projet déplacé, copié ou séparé d'un autre : ses réglages nomment encore les anciens dossiers.
-for settings in coord/child-settings.json coord/coordinator-settings.json; do
-  if [ -f "$settings" ] && python3 "$SRC/session_settings.py" move "$settings" "$ROOT" ${FORMER:+"$FORMER" "$COORD_DIR"} ${FORMER_BASE:+"$FORMER_BASE" "$HOME/.claude-coord"}; then
-    t "completed: %s (paths of this project)" "$settings"
-  fi
-done
 
 CHILD_NEW="$(mktemp)"
 {
@@ -926,7 +957,7 @@ chmod +x "$FRONT_SH"
 
 # Inscrit ce projet dans la liste du front (une ligne : nom, dossier de coordination, dossier du projet).
 FRONT_NAME="$(python3 - "$FRONT_DIR/projects.tsv" "$PROJECT" "$COORD_DIR" "$ROOT" <<'__PY__'
-import re, sys
+import os, re, sys
 path, name, coord, root = sys.argv[1:5]
 rows = []
 try:
@@ -938,6 +969,7 @@ try:
 except OSError:
     pass
 slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "projet"  # i18n-ok : identifiant du projet dans le front, gardé tel quel
+rows = [p for p in rows if p[0] != slug or any(os.path.isdir(d) for d in p[1:3])]  # projet et coordination disparus : nom libre
 used = {p[0] for p in rows}
 base, n = slug, 2
 while slug in used:

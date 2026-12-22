@@ -140,16 +140,22 @@ class Names(Folder):
 
     def test_another_home_folder(self):
         root = self.project("work/app", "app")
-        write(os.path.join(root, "coord", "config.env"), "COORD_DIR='/nowhere/old/.claude-coord/app'\nPROJECT_NAME='app'\n")
-        write(os.path.join(self.base, "app", naming.OWNER), "/nowhere/old/work/app\n")
+        old = "COORD_DIR='%s/.claude-coord/app'\nPROJECT_NAME='app'\n"
+        write(os.path.join(root, "coord", "config.env"), old % self.path("old"))
+        write(os.path.join(self.base, "app", naming.OWNER), self.path("old", "work/app") + "\n")
         os.remove(os.path.join(self.front, "projects.tsv"))
         self.assertEqual(self.resolve("work/app"), ("home", "app", "app", None))
         self.assertEqual(self.resolve("work/app", coord=os.path.join(self.base, "app"))[:3], ("home", "app", "app"))
+        self.assertEqual(self.resolve("work/app", name="app")[:3], ("home", "app", "app"))  # son propre nom, redonné
+        for home in ("/Users/nobody-here", "/home/nobody-here"):
+            write(os.path.join(root, "coord", "config.env"), old % home)
+            self.assertEqual(self.resolve("work/app")[:3], ("home", "app", "app"))
         self.project("clients/app", "app")  # ce nom est déjà pris ici
         self.assertEqual(self.resolve("work/app"), ("home", "app-2", "app-2", None))
         # un dossier choisi à la main, sur un disque débranché : ce n'est pas à nous d'en changer
-        write(os.path.join(root, "coord", "config.env"), "COORD_DIR='/nowhere/disk/app'\nPROJECT_NAME='app'\n")
-        self.assertEqual(naming.resolve(root, self.base, self.front)[::2], ("keep", "/nowhere/disk/app"))
+        for coord in ("/nowhere/disk/app", "/Volumes/not-here/.claude-coord/app"):
+            write(os.path.join(root, "coord", "config.env"), "COORD_DIR='%s'\nPROJECT_NAME='app'\n" % coord)
+            self.assertEqual(naming.resolve(root, self.base, self.front)[::2], ("keep", coord))
 
     def test_a_project_deleted_with_its_coordination_frees_its_name(self):
         shutil.rmtree(self.project("work/app", "app"))
@@ -287,28 +293,50 @@ class Installed(Folder):
         self.assertNotIn("Warning", self.refresh())
         self.assertEqual([os.path.exists(p) for p in plists], [sys.platform != "darwin", True])
 
-    def test_a_copy_can_stop_its_own_supervisor_only(self):
+    def loop(self, rel):
+        """Une boucle factice, sous le nom de la vraie, dont le script est remis en place."""
+        script = self.path(rel, "coord/watch.sh")
+        real, ready = read(script), script + ".ready"
+        # comme la vraie : une copie d'elle-même travaille à part
+        write(script, '( sleep 60; : ) &\ntrap "kill $! 2>/dev/null" EXIT\ntrap "exit 0" TERM\n: > "$0.ready"\nwait\n')
+        p = subprocess.Popen(["/bin/bash", script, "run"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.terminate)
+        for _ in range(200):
+            if os.path.exists(ready):
+                break
+            time.sleep(0.05)
+        os.remove(ready)
+        write(script + ".tmp", real)
+        os.rename(script + ".tmp", script)
+        return p
+
+    def watch(self, rel, what):
+        r = subprocess.run(["bash", "coord/watch.sh", what], cwd=self.path(rel), env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()[0]
+
+    def test_stop_finds_every_loop_of_its_folder_and_no_other(self):
         self.init("work/app")
         shutil.copytree(self.path("work/app"), self.path("work/copy"))
-        loops = []
-        for rel in ("work/app", "work/copy"):  # une boucle factice, sous le nom de la vraie
-            write(self.path(rel, "coord/watch.sh.real"), read(self.path(rel, "coord/watch.sh")))
-            write(self.path(rel, "coord/watch.sh"), ': > "$0.ready"\nsleep 60\n:\n')
-            loops.append(subprocess.Popen(["/bin/bash", self.path(rel, "coord/watch.sh"), "run"]))
-            self.addCleanup(loops[-1].wait)
-            self.addCleanup(loops[-1].kill)
-            for _ in range(200):  # la boucle a lu son script : on peut remettre le vrai à sa place
-                if os.path.exists(self.path(rel, "coord/watch.sh.ready")):
-                    break
-                time.sleep(0.05)
+        first, second, copy = self.loop("work/app"), self.loop("work/app"), self.loop("work/copy")
         pidfile = os.path.join(self.base, "app", "watch.pid")
-        write(pidfile, "%d\n" % loops[0].pid)
-        os.rename(self.path("work/copy/coord/watch.sh.real"), self.path("work/copy/coord/watch.sh"))
-        r = subprocess.run(["bash", "coord/watch.sh", "stop"], cwd=self.path("work/copy"), env=self.env, capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "Supervisor stopped. It will not restart on its own."), r.stderr)
-        loops[1].wait(10)
-        self.assertIsNone(loops[0].poll())
-        self.assertTrue(os.path.exists(pidfile))
+        write(pidfile, "%d\n" % first.pid)
+        self.assertEqual(self.watch("work/copy", "status"), "Supervisor running (PID %d)." % copy.pid)
+        self.assertEqual(self.watch("work/copy", "stop"), "Supervisor stopped. It will not restart on its own.")
+        copy.wait(10)
+        self.assertEqual((first.poll(), second.poll(), read(pidfile)), (None, None, "%d\n" % first.pid))
+        first.terminate()  # celle que note watch.pid s'arrête, l'autre reste : elle est retrouvée, pas doublée
+        first.wait(10)
+        self.assertEqual(self.watch("work/app", "status"), "Supervisor running (PID %d)." % second.pid)
+        self.assertEqual(self.watch("work/app", "start"), "Supervisor already running (PID %d)." % second.pid)
+        third = self.loop("work/app")
+        self.assertEqual(self.watch("work/app", "stop"), "Supervisor stopped. It will not restart on its own.")
+        second.wait(10), third.wait(10)
+        self.assertEqual(self.watch("work/app", "stop"), "The supervisor was not running.")
+        self.assertFalse(os.path.exists(pidfile))
+        out = subprocess.run(["ps", "-axww", "-o", "command="], env=self.env, capture_output=True, text=True, errors="replace").stdout
+        self.assertNotIn(self.path("work"), out)  # ni boucle, ni double
 
     def test_a_project_installed_twice_under_two_names(self):
         self.init("work/site-web", PROJECT_NAME="site")
@@ -323,11 +351,22 @@ class Installed(Folder):
     def test_another_home_folder_is_written_everywhere(self):
         self.init("work/app")
         self.init("work/-t")  # un nom qui commence par un tiret n'est pas une option
-        for name in ("config.env", "child-settings.json"):
-            write(self.path("work/app/coord", name), read(self.path("work/app/coord", name)).replace(self.home, "/nowhere/old"))
-        self.assertIn("It is now %s" % os.path.join(self.base, "app"), self.init("work/app"))
-        for name in ("config.env", "child-settings.json"):
-            self.assertNotIn("/nowhere/old", read(self.path("work/app/coord", name)))
+        old, listed = self.path("old"), os.path.join(self.front, "projects.tsv")
+        before = {name: read(self.path("work/app/coord", name)).replace(self.home, old) for name in ("config.env", "child-settings.json")}
+        for name, text in before.items():
+            write(self.path("work/app/coord", name), text)
+        write(listed, "app\t%s/.claude-coord/app\t%s/work/app\n" % (old, old) + read(listed).split("\n", 1)[1])
+        # un refus ne laisse rien à moitié fait
+        self.assertIn("HELIE_LANG must be", self.init("work/app", code=1, HELIE_LANG="es"))
+        self.assertIn("double quotes", self.init("work/app", code=1, ALLOW_CMDS='npm run "x"'))
+        self.assertEqual({name: read(self.path("work/app/coord", name)) for name in before}, before)
+        # helie refresh transmet l'outil de l'ancien dossier
+        said = self.init("work/app", KB_BIN=old + "/.claude-coord/_bin/kb")
+        self.assertIn("It is now %s" % os.path.join(self.base, "app"), said)
+        self.assertIn("registered under the name app\n", said)
+        for name in before:
+            self.assertNotIn(old + "/", read(self.path("work/app/coord", name)))
+        self.assertFalse(os.path.exists(old))
         self.assertEqual(self.config("work/app"), ("app", "app", "coordinator-app"))
         self.assertNotIn("failed", self.refresh())
         self.assertEqual(self.new_files(), [])
@@ -344,6 +383,15 @@ class Installed(Folder):
         self.assertEqual(self.config("clients/app"), ("app", "app", "coordinator-app"))
         self.assertEqual(self.listed(), {"app": "clients/app"})
 
+    def test_a_profile_asked_for_stays_proposed(self):
+        self.init("work/app")
+        self.init("work/app", PROFILE="max")
+        asked = sorted(os.path.basename(f) for f in self.new_files())
+        self.assertIn("config.env.new", asked)
+        self.assertGreater(len(asked), 1)
+        self.refresh()
+        self.assertEqual(sorted(os.path.basename(f) for f in self.new_files()), asked)
+
     def test_a_refresh_leaves_no_new_file_for_your_additions(self):
         self.init("work/app", ALLOW_CMDS="npm test,make lint")
         settings = self.path("work/app/coord/child-settings.json")
@@ -355,8 +403,8 @@ class Installed(Folder):
         config = self.path("work/app/coord/config.env")
         write(config, read(config).replace("WATCH_INTERVAL='60'", "WATCH_INTERVAL='30'").replace("AUTO_CLEAN='on'", "AUTO_CLEAN='off'")
               .replace("PR_WATCH='on'\n", "") + "MINE='1'")  # sans saut de ligne final
-        for name in ("child-settings.json", "config.env"):  # laissés par une version précédente
-            shutil.copy(self.path("work/app/coord", name), self.path("work/app/coord", name + ".new"))
+        for name, old in (("child-settings.json", json.dumps({"permissions": {}})), ("config.env", "WATCH_INTERVAL='60'\nAUTO_CLEAN='on'\n")):
+            write(self.path("work/app/coord", name + ".new"), old)  # laissés par une version précédente
         self.assertNotIn(".new", self.init("work/app"))
         self.assertEqual(self.new_files(), [])
         self.assertIn("MINE='1'\n", read(config))

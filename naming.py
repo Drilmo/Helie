@@ -115,7 +115,9 @@ def abroad(coord, base):
     """Vrai si ce dossier est celui, disparu, d'un autre dossier personnel : le tien a changé de nom, ou le projet vient
     d'un autre ordinateur. Un dossier choisi ailleurs, sur un disque débranché par exemple, n'en est pas un."""
     there = os.path.dirname(coord)
-    return (os.path.basename(there) == os.path.basename(base) and not same(there, base) and not os.path.isdir(there))
+    home = os.path.dirname(there)
+    return (os.path.basename(there) == os.path.basename(base) and not same(there, base) and not os.path.isdir(there)
+            and (home == "/root" or os.path.dirname(home) in ("/Users", "/home", os.path.dirname(os.path.dirname(base)))))
 
 
 def holder(name, root, base, projects):
@@ -181,7 +183,7 @@ def resolve(root, base, front, name="", coord=""):
             return "split", name or free_name(natural, root, base, projects, fresh=True), coord, rival
         owner = next((p for p in projects if same(p[1], coord)), None)  # le même projet, déplacé
         return "home" if before and abroad(before, base) else "keep", said or (owner[0] if owner else free_name(natural, root, base, projects)), coord, None
-    if before and abroad(before, base) and not name:
+    if before and abroad(before, base) and name in ("", saved.get("PROJECT_NAME")):
         folder = os.path.join(base, os.path.basename(before))
         if not any(same(p[1], folder) and not same(p[2], root) and os.path.isdir(p[2]) for p in projects):
             return "home", said or os.path.basename(before), folder, None
