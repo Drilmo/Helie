@@ -246,6 +246,7 @@ class TestCoordinateurEnEchec(Base):
         for session in (self.FAILED, self.OPEN):
             view = self.thread(session)
             self.assertIn("arrêtée sur une erreur", view["status"])
+            self.assertEqual(view["statusKind"], "stop")  # ni « terminé » ni « endormi »
             block = F.ui.reason_block(SLUG, "coordinateur", view["why"], view["resumable"], "T")
             self.assertIn('name="action" value="relancer"', block)
             self.assertIn("Relancer cette session", block)

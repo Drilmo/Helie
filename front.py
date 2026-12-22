@@ -6595,7 +6595,7 @@ def chat_view(slug, root, coord, who, show_all=False):
             and child.get("group") == "Chez le coordinateur"):  # le coordinateur s'en occupe  # i18n-ok : identifiant (groupe d'overview.json)
         status, status_kind = _("Handed to the coordinator, who is handling it. Your message resumes it right away."), "relay"
     if stopped_on_error(s) and not asks:
-        status = _("Its session stopped on an error. A message tries to resume it.")
+        status, status_kind = _("Its session stopped on an error. A message tries to resume it."), "stop"  # i18n-ok : genre de signe
     return {"title": title, "subtitle": subtitle, "items": items,
             "rev": time.strftime("%j-") + "".join("%s%s%d" % (x["id"], x["state"], busy) for x in en_route)
                    + ("r" if receipt else "") + ("h" if halted else "") + live_sig(work, agents) + "%s-%s-%d-%s-%d-%s" % (sig, act, waiting, ".".join(a["id"] for a in asks),
