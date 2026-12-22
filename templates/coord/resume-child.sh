@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Redémarre la session d'un enfant qui ne tourne plus. Une session sans processus
 # n'est plus joignable par message : c'est la seule façon de la relancer.
-#   - enfant arrêté en cours de tâche : il reprend là où il en était, sans refaire
-#     les étapes déjà terminées du workflow ;
+#   - enfant arrêté ou en échec en cours de tâche : il reçoit un message qui le remet au
+#     travail là où il en était, sans refaire les étapes déjà terminées du workflow ;
 #   - enfant terminé puis endormi (Claude Code arrête le processus d'une session
 #     inactive au bout d'une heure environ) : il se réveille et attend ton message.
 # Usage : coord/resume-child.sh <nom>      réveille cet enfant s'il ne tourne plus, terminé ou non (un enfant en pause
 #                                          le reste : le réveiller pour lui écrire n'est pas le relancer)
-#         coord/resume-child.sh --all      relance seulement les enfants arrêtés en cours de tâche, sauf ceux en pause
+#         coord/resume-child.sh --all      relance seulement les enfants arrêtés en cours de tâche, sauf ceux en pause, ceux
+#                                          que tu as arrêtés toi-même depuis le front (marque STOPPED) et ceux qui
+#                                          attendent la fusion d'une autre PR (fichier WAIT)
 #         coord/resume-child.sh --paused   relance les enfants mis en pause par une pause du projet : réveille ceux dont
 #                                          la session ne tourne plus, puis liste ceux à qui envoyer le message de reprise
 #                                          (« La pause est levée : reprends ta tâche là où tu l'as laissée. »). Leur
@@ -36,6 +38,19 @@ case "$WHO" in
   *) ONLY="$WHO" ;;
 esac
 RESUME_TEXT="$(t "The pause is lifted: pick your task back up where you left off.")"
+# Le même mot pour mot que dans front.py (TASK_TEXT).
+TASK_TEXT="$(t "Your session had stopped before the end of your task: pick it back up where you left off. If a workflow was interrupted, relaunch it by its name, with the same input and the id of the interrupted run: the steps already done are not redone. If your task was already finished, do nothing.")"
+
+# Rouvrir une session arrêtée ou en échec (claude respawn) ne la remet pas au travail, et efface l'échec : il lui faut un
+# message. Jamais à une session « working » sans processus : Claude Code est peut-être en train de la relancer, et le
+# message en ferait naître une seconde. </dev/null : la liste des enfants est lue sur l'entrée de la boucle.
+back_to_work() {  # <id> <activité> <id de conversation>
+  if [ "$2" != "-" ]; then
+    claude stop "$1" </dev/null >/dev/null 2>&1 || true
+    sleep 2
+  fi
+  claude --resume "$3" --bg "$TASK_TEXT" </dev/null >/dev/null 2>&1
+}
 
 list_children() {
   # shellcheck disable=SC2086
@@ -60,7 +75,7 @@ DIRECT=""
 BUSY=""
 FAILED=""
 WANT="${CHILD_PERMISSION_MODE:-auto}"
-while read -r id state status _sid name; do
+while read -r id state status sid name; do
   [ -n "$id" ] || continue
   KID="$COORD_DIR/children/$name"
   HAD="$(cat "$KID/MODE" 2>/dev/null || echo "$WANT")"
@@ -80,14 +95,14 @@ while read -r id state status _sid name; do
       # Le mode du projet a changé depuis son lancement : il repart dans une copie, dans le nouveau mode, avec le
       # message de reprise lui-même. Même une session encore ouverte : elle tourne dans l'ancien mode.
       t "resuming %s (%s) in mode %s" "$name" "$id" "$WANT"
-      if coord/relaunch-child.sh "$name" --paused >/dev/null 2>&1; then
+      if coord/relaunch-child.sh "$name" --paused </dev/null >/dev/null 2>&1; then
         RESPAWNED=1; DIRECT="${DIRECT:+$DIRECT, }$name"
       else
         rm -f "$KID/RESUMING"; FAILED="${FAILED:+$FAILED, }$name"
       fi
     elif [ "$state" = "stopped" ] || [ "$state" = "failed" ] || [ "$status" = "-" ]; then
       t "resuming %s (%s)" "$name" "$id"
-      if claude respawn "$id" >/dev/null 2>&1; then
+      if claude respawn "$id" </dev/null >/dev/null 2>&1; then
         RESPAWNED=1; TO_MESSAGE="${TO_MESSAGE:+$TO_MESSAGE, }$name"
       else
         rm -f "$KID/RESUMING"; FAILED="${FAILED:+$FAILED, }$name"
@@ -106,7 +121,9 @@ while read -r id state status _sid name; do
       if [ -z "$ONLY" ] && [ -e "$KID/DONE" ]; then WAKE=0; fi
       # Avec --all, un enfant en pause n'est pas relancé non plus : une limite d'usage levée ou un changement de
       # compte ne doit pas reprendre ce que tu as mis en pause. Seul --paused le relance.
-      if [ -z "$ONLY" ] && [ -e "$KID/PAUSED" ]; then WAKE=0; fi ;;
+      if [ -z "$ONLY" ] && [ -e "$KID/PAUSED" ]; then WAKE=0; fi
+      # Ni celui que tu as arrêté toi-même, ni celui qui attend une autre PR : le coordinateur le relancera à la fusion.
+      if [ -z "$ONLY" ] && [ "$state" = "stopped" ] && { [ -e "$KID/STOPPED" ] || [ -s "$KID/WAIT" ]; }; then WAKE=0; fi ;;
     *) if [ -n "$ONLY" ] && [ "$status" = "-" ]; then WAKE=1; fi ;;
   esac
   if [ "$WAKE" = "1" ]; then
@@ -115,11 +132,15 @@ while read -r id state status _sid name; do
       # Le mode du projet a changé depuis son lancement : un simple redémarrage garderait l'ancien.
       if [ "$state" = "done" ]; then
         MSG="$(t "Your session has just been relaunched in another permission mode. Do nothing for now: wait for the coordinator's message.")"
-        if coord/relaunch-child.sh "$name" "$MSG" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+        if coord/relaunch-child.sh "$name" "$MSG" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
       else
-        if coord/relaunch-child.sh "$name" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+        if coord/relaunch-child.sh "$name" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
       fi
-    elif claude respawn "$id" >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+    elif [ "$sid" != "-" ] && [ ! -e "$KID/PAUSED" ] &&
+        { [ "$state" = "failed" ] || { [ "$state" = "stopped" ] && [ ! -e "$KID/DONE" ]; }; }; then
+      # En pause, un enfant réveillé par son nom n'est pas relancé pour autant : sa session est seulement rouverte.
+      if back_to_work "$id" "$status" "$sid"; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+    elif claude respawn "$id" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
   fi
 done < <(list_children)
 if [ "$FOUND" = "0" ] && [ "$PAUSED_MODE" = "0" ]; then
@@ -147,7 +168,12 @@ while read -r id state status _sid name; do
     working/busy) t "- %s: working" "$name" ;;
     working/-)    t "- %s: no longer running" "$name" ;;
     working/*)    t "- %s: open but idle -> send it the resume message" "$name" ;;
-    stopped/*)    t "- %s: stopped" "$name" ;;
+    stopped/*)
+      if [ -e "$COORD_DIR/children/$name/STOPPED" ]; then
+        t "- %s: stopped from the front, not to be resumed unless asked (then: coord/resume-child.sh %s)" "$name" "$name"
+      else
+        t "- %s: stopped" "$name"
+      fi ;;
     failed/*)     t "- %s: failed" "$name" ;;
     *)            t "- %s: %s" "$name" "$state" ;;
   esac

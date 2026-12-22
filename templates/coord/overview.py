@@ -1271,6 +1271,15 @@ def main():
         except OSError:
             pass
 
+        # Marque « arrêté par toi » (posée par le front, lue par coord/resume-child.sh --all) : elle tombe dès qu'il est
+        # reparti. Une minute de marge : la liste des sessions de ce passage peut dater d'avant l'arrêt.
+        by_hand = os.path.join(d, "STOPPED")
+        try:
+            if cli_ok and s and child["state"] != "stopped" and now - os.path.getmtime(by_hand) > 60:
+                os.remove(by_hand)
+        except OSError:
+            pass
+
         # Les PR qu'il attend avant de reprendre. pending : l'une n'est pas encore fusionnée ; merged : toutes le sont,
         # le coordinateur doit le relancer ; closed : l'une a été fermée sans fusion, il faut décider de la suite ;
         # late : fusionnées depuis plus de WAIT_GRACE sans qu'il ait repris, c'est de nouveau à toi de voir.
