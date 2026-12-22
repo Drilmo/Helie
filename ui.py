@@ -3057,11 +3057,14 @@ def bullet_list(lines):
 # ---------------------------------------------------------------------------
 # Accueil
 # ---------------------------------------------------------------------------
-def headline(counts, coordinators=0):
-    """La phrase en tête de l'accueil. coordinators : combien de coordinateurs t'attendent."""
+def headline(counts, coordinators=0, broken=0):
+    """La phrase en tête de l'accueil. coordinators : combien de coordinateurs t'attendent ; broken : combien d'entre eux
+    se sont arrêtés sur une erreur."""
     waiting = counts.get("En attente de toi", 0)  # i18n-ok : groupe d'overview.json
     if coordinators and waiting:
         return _("%d sessions are waiting for your reply.") % (waiting + coordinators)
+    if broken and broken == coordinators:
+        return _("1 coordinator stopped on an error.") if broken == 1 else _("%d coordinators stopped on an error.") % broken
     if coordinators:
         return (_("1 coordinator is waiting for your reply.") if coordinators == 1
                 else _("%d coordinators are waiting for your reply.") % coordinators)
@@ -3296,7 +3299,9 @@ def project_row(p, words):
     else:
         last = counts_sentence(counts)
         if p.get("coordinator"):
-            last = '<span class="c-ambre">%s</span>%s' % (_("coordinator waiting on you"), ", " + last if counts else "")
+            last = '<span class="c-ambre">%s</span>%s' % (
+                _("coordinator stopped on an error") if p["coordinator"] == "failed" else _("coordinator waiting on you"),
+                ", " + last if counts else "")
         if data.get("paused"):
             tags.append(("c-ambre", _("paused")))
         if p.get("age", 0) > 180:
@@ -3321,15 +3326,15 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
     now = now or time.time()
     expired = next((a for a in (acc.get("accounts") or []) if a.get("active") and a.get("status") == "relogin_required"), None)
     total, waiting = {}, []
-    # Un coordinateur arrêté sur une question arrête tout son projet : il passe avant les enfants.
+    # Un coordinateur arrêté, sur une question ou une erreur, arrête tout son projet : il passe avant les enfants.
     stuck = [(p["slug"], p["coordinator"]) for p in projects if p.get("coordinator")]
     for p in projects:
         for c in ((p.get("data") or {}).get("children") or []):
             total[c.get("group")] = total.get(c.get("group"), 0) + 1
             if c.get("group") == "En attente de toi":  # i18n-ok : groupe d'overview.json
                 waiting.append((p["slug"], c))
-    said = headline(total, len(stuck))
-    if expired and not stuck and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
+    said = headline(total, len(stuck), sum(1 for _slug, waits in stuck if waits == "failed"))
+    if expired and all(waits == "failed" for _slug, waits in stuck) and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
         said = _("The active account must be signed in again.")
     # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule.
     out = ['<div class="etat-du-moment accueil-tete"><h1>%s</h1><p>%s</p></div>'
@@ -3347,7 +3352,8 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
         first.append('<li><a class="ligne va" href="/p/%s/%s">%s<span class="ligne-titre fort">%s</span>%s'
                      '<span class="ligne-statut">%s, %s</span></a></li>'
                      % (e(slug), "coordinateur" if can_act else "", sign("wait"), _("Coordinator"), ic("droite", "va-signe"),  # i18n-ok : adresse, noms de dessins
-                        e(slug), _("waiting for a permission") if waits == "permission" else _("waiting for your reply")))
+                        e(slug), _("waiting for a permission") if waits == "permission" else
+                        _("stopped on an error") if waits == "failed" else _("waiting for your reply")))
     for slug, c in waiting[:max(4 - len(stuck), 0)]:  # ce qui t'attend s'ouvre d'ici, en un toucher
         active = parse_time(c.get("activeAt")) or (c.get("startedAt") / 1000.0 if c.get("startedAt") else None)
         why = _("waiting for a permission") if "permission" in str(c.get("waitingFor") or "") else _("waiting for your reply")

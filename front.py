@@ -1738,19 +1738,56 @@ def wants_permission(s):
 
 
 def coordinator_waits(root, live, coord, data, wait=True):
-    """(ce que le coordinateur attend de toi : "permission", "answer", ou "" s'il n'attend rien ; vrai si le front a déjà
-    reçu sa demande). live : les demandes reçues (asks_of), par session ; data : la vue d'ensemble du projet.
+    """(ce que le coordinateur attend de toi : "permission", "answer", "failed" s'il s'est arrêté sur une erreur et qu'il
+    faut le relancer, ou "" s'il n'attend rien ; vrai si le front a déjà reçu sa demande). live : les demandes reçues
+    (asks_of), par session ; data : la vue d'ensemble du projet.
     Projet en pause : seule une demande encore ouverte compte, tu as voulu le reste."""
     s = coordinator_session(root, wait=wait)
     if s is None:
         return "", False
     if s.get("sessionId") in live:
         return "permission", True
+    if broke_down(s, coord):
+        return "failed", False
     if activity_of(s) != "blocked" or os.path.exists(os.path.join(coord, "PAUSED")):
         return "", False
     if wants_permission(s):
         return "permission", False
     return "" if told_by_child(coord, s, data) else "answer", False
+
+
+def stopped_on_error(s):
+    """Vrai si cette session s'est arrêtée sur une erreur, qu'elle soit restée ouverte ou non. Claude Code relance de
+    lui-même une session qui meurt ; « failed » veut dire qu'il a renoncé."""
+    return (s or {}).get("state") == "failed" and activity_of(s) in ("idle", "asleep")
+
+
+def broke_down(s, coord):
+    """Vrai si le coordinateur s'est arrêté sur une erreur et qu'aucun message en route ne va le relancer.
+    Projet en pause : faux, sa reprise attend que tu lèves la pause."""
+    if not stopped_on_error(s):
+        return False
+    return not (os.path.exists(os.path.join(coord, "PAUSED")) or box_inflight(coord, "coordinateur")
+                or any(r["state"] == "queued" for r in outbox(coord).get("coordinateur") or []))
+
+
+# Rouvrir une session en échec (claude respawn) efface l'échec sans la remettre au travail : il lui faut un message.
+BROKE_TEXT = N_("Your session stopped on an error. Check where the project stands, then pick your work back up where you left off.")
+
+
+def resume_coordinator(root, coord):
+    """Le bouton « Relancer cette session » du coordinateur : arrêté sur une erreur, il reçoit un message qui le remet au
+    travail ; sinon sa session est seulement rouverte. Renvoie (réussi, explication)."""
+    s = coordinator_session(root, force=True)
+    if s is None and _SESS.get("lost"):  # sans savoir où elle en est, la rouvrir effacerait peut-être son échec
+        return False, _("The list of sessions could not be read just now: try again in a moment.")
+    if not stopped_on_error(s):
+        return start_coordinator(root, "")
+    if os.path.exists(os.path.join(coord, "PAUSED")):
+        return False, _("The project is paused: lift the pause before resuming the coordinator.")
+    if not broke_down(s, coord):
+        return True, ""  # un message est déjà en route : un second appui n'en ajoute pas un autre
+    return say(root, coord, "coordinateur", _(BROKE_TEXT))  # i18n-ok : BROKE_TEXT vient de N_()
 
 
 def told_by_child(coord, s, data):
@@ -5254,7 +5291,10 @@ def waiting_items():
         if slug in roots:
             pending = [live[sid] for sid in live if sid not in known]
             waits, asked = coordinator_waits(roots[slug], live, coord, data)
-            if waits and not asked:  # une autorisation demandée ailleurs que par le front, ou une question à la fin de son tour
+            if waits == "failed":
+                add("%s/coordinateur/echec" % slug, _("%s: the coordinator stopped") % slug,  # i18n-ok : identifiant (clé de notification)
+                    _("It stopped on an error: resume it from its thread."), "/p/%s/coordinateur#raison" % slug)
+            elif waits and not asked:  # une autorisation demandée ailleurs que par le front, ou une question à la fin de son tour
                 add("%s/coordinateur/%s" % (slug, "permission" if waits == "permission" else "attend"),  # i18n-ok : identifiant (clé de notification)
                     _("%s: permission to give") % slug if waits == "permission" else _("%s: an answer is waiting") % slug,
                     _("The coordinator is waiting for your permission") if waits == "permission"
@@ -6502,7 +6542,11 @@ def chat_view(slug, root, coord, who, show_all=False):
     act = activity_of(s)
     session_id = (s or {}).get("sessionId")
     asks = asks_of(slug).get(session_id, []) if session_id else []
-    why = child_reason(child, bool(asks), slug) if who != "coordinateur" else None
+    if who != "coordinateur":
+        why = child_reason(child, bool(asks), slug)
+    else:
+        why = {"text": _("Resume it so it picks its work back up, or write to it. Its last message may say what stopped it."),
+               "relaunch": True, "by_message": True} if not asks and broke_down(s, coord) else None
     if s is None and who != "coordinateur":
         # Un enfant dont la session a été supprimée garde sa conversation sur le disque.
         final = read_json(os.path.join(coord, "children", who, "FINAL.json")) or {}
@@ -6552,8 +6596,8 @@ def chat_view(slug, root, coord, who, show_all=False):
     if (not asks and who != "coordinateur" and act in ("blocked", "idle", "asleep")
             and child.get("group") == "Chez le coordinateur"):  # le coordinateur s'en occupe  # i18n-ok : identifiant (groupe d'overview.json)
         status, status_kind = _("Handed to the coordinator, who is handling it. Your message resumes it right away."), "relay"
-    if act == "asleep" and (s or {}).get("state") == "failed" and not asks:
-        status = _("Its session stopped on an error. A message tries to resume it.")
+    if stopped_on_error(s) and not asks and status_kind is None:  # confié au coordinateur, il n'est pas à relancer par toi
+        status, status_kind = _("Its session stopped on an error. A message tries to resume it."), "stop"  # i18n-ok : genre de signe
     return {"title": title, "subtitle": subtitle, "items": items,
             "rev": time.strftime("%j-") + "".join("%s%s%d" % (x["id"], x["state"], busy) for x in en_route)
                    + ("r" if receipt else "") + ("h" if halted else "") + live_sig(work, agents) + "%s-%s-%d-%s-%d-%s" % (sig, act, waiting, ".".join(a["id"] for a in asks),
@@ -7022,8 +7066,10 @@ def project_page(slug, coord, can_act=False, view=None):
         if s is not None:
             said, when = last_words(conversation_path(s.get("sessionId")))
             waits = s.get("sessionId") in live
-            coordinator = {"last": _("It is waiting for your permission.") if waits else said, "activeAt": when,
-                           "activity": "blocked" if waits else activity_of(s)}
+            broke = not waits and broke_down(s, coord)
+            coordinator = {"last": _("It is waiting for your permission.") if waits else
+                           _("It stopped on an error: resume it from its thread.") if broke else said, "activeAt": when,
+                           "activity": "blocked" if waits or broke else activity_of(s)}
     settings = project_settings(root, coord) if root else None
     extra = None
     if root and can_act:
@@ -7857,7 +7903,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not ok:
                         return self.refuse(why)
                 elif who == "coordinateur":
-                    ok, why = start_coordinator(root, "")
+                    ok, why = resume_coordinator(root, coord)
                     if not ok:
                         return self.refuse(why)
                 elif os.path.exists(os.path.join(coord, "PAUSED")):

@@ -95,11 +95,11 @@ for s in data:
     if best is None or (s.get("startedAt") or 0) > (best.get("startedAt") or 0):
         best = s
 if best:
-    print(best.get("id"), best.get("sessionId") or "-", "ouvert" if best.get("pid") else "endormi")
+    print(best.get("id"), best.get("sessionId") or "-", "ouvert" if best.get("pid") else "endormi", best.get("state") or "-")
 ' "$NAME" "$ROOT" || true)"
 
 if [ -n "$FOUND" ]; then
-  read -r ID SID STATE <<EOF
+  read -r ID SID STATE ENDED <<EOF
 $FOUND
 EOF
   if [ "$RELAUNCH" = "1" ]; then
@@ -110,7 +110,9 @@ EOF
       sleep 2
     fi
     MSG="${1:-}"
-    if [ -z "$MSG" ]; then
+    if [ -z "$MSG" ] && [ "$ENDED" = "failed" ] && [ ! -e "$COORD_DIR/PAUSED" ]; then
+      MSG="$(t "Your session stopped on an error. It has been relaunched in a copy, with the project's current settings (model, effort, permission mode). Reread coord/config.env, check where the project stands, then pick your work back up where you left off.")"
+    elif [ -z "$MSG" ]; then
       MSG="$(t "Your session has been relaunched in a copy, with the project's current settings (model, effort, permission mode). Reread coord/config.env, then wait for my next instruction. Do not give a status update if nothing has changed.")"
     fi
     if OUT="$(claude --resume "$SID" --bg \
@@ -129,6 +131,27 @@ EOF
     else
       printf '%s\n' "$OUT" >&2
       exit 1
+    fi
+  elif [ "$ENDED" = "failed" ] && [ "$SID" != "-" ]; then
+    # Rouvrir une session en échec (claude respawn) efface l'échec sans la remettre au travail : il lui faut un message.
+    if [ -e "$COORD_DIR/PAUSED" ]; then
+      t "The coordinator (%s) stopped on an error. The project is paused: lift the pause, then run this command again to resume it." "$ID"
+    else
+      if [ "$STATE" = "ouvert" ]; then
+        claude stop "$ID" >/dev/null 2>&1 || true
+        sleep 2
+      fi
+      MSG="${1:-}"
+      if [ -z "$MSG" ]; then
+        MSG="$(t "Your session stopped on an error. Check where the project stands, then pick your work back up where you left off.")"
+      fi
+      if OUT="$(claude --resume "$SID" --bg "$MSG" 2>&1)"; then
+        t "The coordinator (%s) had stopped on an error: it is getting back to work." "$ID"
+        warn_signed_out
+      else
+        printf '%s\n' "$OUT" >&2
+        exit 1
+      fi
     fi
   elif [ "$STATE" = "endormi" ]; then
     claude respawn "$ID" >/dev/null 2>&1 || true

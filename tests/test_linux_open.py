@@ -3,6 +3,7 @@ Rien d'extérieur n'est lancé : claude, gh, uname, defaults, id… sont des rem
 import contextlib
 import http.server
 import io
+import json
 import os
 import shutil
 import stat
@@ -293,6 +294,45 @@ class Installed(unittest.TestCase):
         self.assertIn("To talk to it", r.stdout)
         r, _noted = self.start(fake % "true")
         self.assertNotIn("signed in", r.stderr)
+
+    def test_a_failed_coordinator_gets_a_message_not_a_respawn(self):
+        calls = os.path.join(self.tmp, "calls")
+        fake = ("[ \"$1\" = agents ] || printf '%%s\\n' \"$*\" >> '%s'\n"
+                "[ \"$1\" = agents ] && cat '%s.json'\n[ \"$1\" != auth ]" % (calls, calls))
+
+        def run(state, pid, *args, paused=False):
+            with open(calls + ".json", "w", encoding="utf-8") as f:
+                json.dump([{"id": "ab12", "sessionId": "sid-1", "name": "coordinator-project", "kind": "background",
+                            "cwd": os.path.realpath(self.project), "startedAt": 1, "state": state, "pid": pid}], f)
+            open(calls, "w").close()
+            mark = os.path.join(self.home, ".claude-coord", "project", "PAUSED")
+            if paused:
+                open(mark, "w").close()
+            elif os.path.exists(mark):
+                os.remove(mark)
+            r = subprocess.run(["bash", "coord/start-coordinator.sh"] + list(args), cwd=self.project, env=self.env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(calls, encoding="utf-8") as f:
+                return [line for line in f.read().splitlines() if not line.startswith("auth")], r.stdout
+        self.start(fake)
+        shim(self.shims, "sleep", "exit 0")
+        back = "Check where the project stands, then pick your work back up where you left off."
+        did, said = run("failed", None)
+        self.assertEqual(did, ["--resume sid-1 --bg Your session stopped on an error. " + back])
+        self.assertIn("it is getting back to work", said)
+        self.assertEqual(run("failed", 1, "Go on")[0], ["stop ab12", "--resume sid-1 --bg Go on"])  # ouverte : arrêtée d'abord
+        did, said = run("failed", None, paused=True)
+        self.assertEqual(did, [])  # l'échec reste noté : il sera signalé quand la pause sera levée
+        self.assertIn("lift the pause", said)
+        self.assertEqual(run("stopped", None)[0], ["respawn ab12"])
+        self.assertEqual(run("done", 1)[0], [])
+        copy = run("failed", None, "--relaunch")[0]
+        self.assertEqual(len(copy), 1)
+        self.assertIn("--agent coordinator", copy[0])
+        self.assertIn("pick your work back up", copy[0])
+        for state, paused in (("failed", True), ("done", False)):
+            self.assertIn("wait for my next instruction", run(state, None, "--relaunch", paused=paused)[0][0])
 
     def test_status_says_when_gh_is_missing_or_fails(self):
         r = self.install()

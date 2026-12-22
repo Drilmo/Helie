@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- A coordinator whose session stopped on an error (an API error, repeated crashes) now shows in what is waiting for you,
+  in the count, in the notifications and on the project page. "Resume this session" and `coord/start-coordinator.sh` send
+  it a message that puts it back to work: before, they only reopened the session, which then did nothing.
+- The thread of a session that stopped on an error says so when its process is still open, instead of "Available".
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

@@ -20,6 +20,7 @@ _spec = importlib.util.spec_from_file_location("front_relais", os.path.join(ROOT
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 
+REAL_ACTIVITY = F.activity_of  # les tests la remplacent
 FMT = "%Y-%m-%dT%H:%M:%S"
 SLUG = "p"
 B = time.mktime(time.strptime("2026-12-06T19:51:01", FMT))   # le superviseur écrit l'événement
@@ -190,6 +191,107 @@ class TestCoordinateurBloque(Base):
         with open(os.path.join(self.coord, "PAUSED"), "w", encoding="utf-8"):
             pass
         self.assertEqual(self.waits({"sessionId": "coord", "state": "blocked"})[0], [])
+
+
+class TestCoordinateurEnEchec(Base):
+    """Le coordinateur dont la session s'est arrêtée sur une erreur : signalé, et vraiment remis au travail."""
+    FAILED = {"id": "c0", "sessionId": "coord", "kind": "background", "state": "failed", "pid": None, "status": None}
+    OPEN = dict(FAILED, pid=1, status="idle")  # une erreur de l'API finit le tour : la session reste ouverte
+    waits = TestCoordinateurBloque.waits
+
+    def outbox(self, **row):
+        with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:
+            json.dump({"coordinateur": [dict({"id": "a" * 12, "text": "t", "at": 1}, **row)]} if row else {}, f)
+
+    def keys(self, session):
+        self.act = REAL_ACTIVITY(session)
+        return [i["key"] for i in self.waits(session)[0]]
+
+    def test_signale_partout(self):
+        for session in (self.FAILED, self.OPEN):
+            self.act = REAL_ACTIVITY(session)
+            items, glob, home = self.waits(session)
+            self.assertEqual([(i["key"], i["title"], i["url"]) for i in items],
+                             [("p/coordinateur/echec", "p : le coordinateur s'est arrêté", "/p/p/coordinateur#raison")])
+            self.assertEqual((glob["waiting"], glob["projects"][0]["waiting"]), (1, 1))
+            self.assertIn("p, arrêté sur une erreur", home)
+            self.assertIn("coordinateur arrêté sur une erreur</span>, 1 en cours", home)
+            with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: session):
+                page = F.project_page(SLUG, self.coord, True)
+            self.assertIn("Il s&#x27;est arrêté sur une erreur : relance-le depuis son fil.", page)
+
+    def test_rien_a_signaler(self):
+        for state in ("working", "done", "stopped"):  # working sans processus : Claude Code est en train de le relancer
+            self.assertEqual(self.keys(dict(self.FAILED, state=state)), [], state)
+        self.assertEqual(self.keys(dict(self.OPEN, status="busy")), [])  # il a repris
+        for row in ({"state": "queued"}, {"state": "sending"}, {"state": "sent", "sent_at": time.time()}):
+            self.outbox(**row)
+            self.assertEqual(self.keys(self.FAILED), [], row)  # un message va le relancer
+        for row in ({"state": "failed"}, {"state": "sent", "sent_at": time.time() - F.BOX_NEXT - 1}):
+            self.outbox(**row)
+            self.assertEqual(self.keys(self.FAILED), ["p/coordinateur/echec"], row)
+        self.outbox()
+        with open(os.path.join(self.coord, "PAUSED"), "w", encoding="utf-8"):
+            pass
+        self.assertEqual(self.keys(self.FAILED), [])
+
+    def thread(self, session):
+        self.act = REAL_ACTIVITY(session)
+        with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: session), \
+                mock.patch.object(F, "thread_reader", lambda path: (None, "0")), \
+                mock.patch.object(F, "sessions", lambda *a, **k: [session]), mock.patch.object(F, "asks_of", lambda slug: {}):
+            return F.chat_view(SLUG, self.root, self.coord, "coordinateur")
+
+    def test_le_fil_propose_de_le_relancer(self):
+        for session in (self.FAILED, self.OPEN):
+            view = self.thread(session)
+            self.assertIn("arrêtée sur une erreur", view["status"])
+            self.assertEqual(view["statusKind"], "stop")  # ni « terminé » ni « endormi »
+            block = F.ui.reason_block(SLUG, "coordinateur", view["why"], view["resumable"], "T")
+            self.assertIn('name="action" value="relancer"', block)
+            self.assertIn("Relancer cette session", block)
+        self.outbox(state="queued")
+        self.assertIsNone(self.thread(self.FAILED)["why"])
+        self.assertIsNone(self.thread(dict(self.OPEN, state="done"))["why"])
+
+    def test_le_bouton_lui_ecrit_au_lieu_de_le_rouvrir(self):
+        started = []
+
+        def press(session):
+            self.act = REAL_ACTIVITY(session)
+            with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: session), \
+                    mock.patch.object(F, "start_coordinator", lambda root, first: started.append(first) or (True, "")):
+                return F.resume_coordinator(self.root, self.coord)
+        for session in (self.FAILED, self.OPEN):
+            self.outbox()
+            self.assertTrue(press(session)[0])
+            self.assertTrue(press(session)[0])  # un second appui n'écrit pas deux fois
+            rows = F.outbox(self.coord)["coordinateur"]
+            self.assertEqual([r["text"] for r in rows], [F._(F.BROKE_TEXT)])
+        self.outbox()
+        with open(os.path.join(self.coord, "PAUSED"), "w", encoding="utf-8"):
+            pass
+        ok, why = press(self.FAILED)
+        self.assertEqual((ok, F.outbox(self.coord)), (False, {}))
+        self.assertIn("lève la pause", why)
+        self.assertEqual(started, [])
+        with mock.patch.dict(F._SESS, {"lost": 1.0}):  # liste illisible : rien n'est rouvert à l'aveugle
+            self.assertFalse(press(None)[0])
+        self.assertEqual(started, [])
+        press(dict(self.FAILED, state="stopped"))  # arrêté par toi : sa session est rouverte, comme avant
+        self.assertEqual(started, [""])
+
+    def test_un_enfant_en_echec_confie_au_coordinateur(self):
+        for group, said, kind in (("Chez le coordinateur", "Transmis au coordinateur", "relay"),
+                                  ("En attente de toi", "arrêtée sur une erreur", "stop")):
+            self.act = REAL_ACTIVITY(self.OPEN)
+            data = {"children": [kid(group=group, state="failed", mergeError=None)]}
+            with mock.patch.object(F, "find_session", lambda *a, **k: self.OPEN), mock.patch.object(F, "sessions", lambda *a, **k: []), \
+                    mock.patch.object(F, "with_relay", lambda slug, d: data), \
+                    mock.patch.object(F, "thread_reader", lambda path: (None, "0")):
+                view = F.chat_view(SLUG, self.root, self.coord, "t4-a7")
+            self.assertIn(said, view["status"])
+            self.assertEqual(view["statusKind"], kind)
 
 
 class TestListeDesSessions(unittest.TestCase):
