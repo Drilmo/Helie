@@ -90,6 +90,7 @@ import customview  # noqa: E402
 import memfile  # noqa: E402  (même dossier : la forme des fichiers de mémoire)  (même dossier : la vue personnalisée d'un projet)
 import webpush  # noqa: E402  (même dossier : les notifications du site)
 import stats  # noqa: E402  (même dossier : le calcul des statistiques)
+import naming  # noqa: E402  (même dossier : un nom et un dossier de coordination par projet)
 import codestats  # noqa: E402  (même dossier : les lignes, langages et contributeurs des dépôts)
 SLUG = re.compile(r"^[A-Za-z0-9._-]+$")
 STALE = 180  # secondes sans mise à jour avant de signaler le superviseur comme arrêté
@@ -1722,6 +1723,25 @@ def relaunch_coordinator(root):
 def coordinator_session(root, force=False):
     name = project_config(root).get("COORD_NAME") or "coordinator"
     return find_session(root, name, force) or find_session(root, "coordinator", force)
+
+
+def wants_permission(s):
+    """Une session « blocked » attend une autorisation, dans une fenêtre de Claude Code ; sinon elle a fini son tour sur
+    une question, et c'est ta réponse qu'elle attend. Endormie, elle n'a plus de fenêtre ouverte."""
+    return "permission" in str(s.get("waitingFor") or "") or bool(s.get("pid") and s.get("status") != "idle")
+
+
+def coordinator_waits(root, live, coord):
+    """Ce que le coordinateur attend de toi : "permission", "answer", ou "" s'il n'attend rien. live : les demandes que le
+    front a reçues (asks_of), par session. Projet en pause : seule une demande encore ouverte compte, tu as voulu le reste."""
+    s = coordinator_session(root)
+    if s is None:
+        return ""
+    if s.get("sessionId") in live:
+        return "permission"
+    if activity_of(s) != "blocked" or os.path.exists(os.path.join(coord, "PAUSED")):
+        return ""
+    return "permission" if wants_permission(s) else "answer"
 
 
 class Texts(dict):
@@ -5207,6 +5227,13 @@ def waiting_items():
                     _("%s stopped before finishing") % title, page + "#raison")
         if slug in roots:
             pending = [live[sid] for sid in live if sid not in known]
+            if not pending:  # une demande faite ailleurs que par le front, ou une question à la fin de son tour
+                waits = coordinator_waits(roots[slug], live, coord)
+                if waits:
+                    add("%s/coordinateur/attend" % slug,  # i18n-ok : identifiant (clé de notification)
+                        _("%s: permission to give") % slug if waits == "permission" else _("%s: an answer is waiting") % slug,
+                        _("The coordinator is waiting for your permission") if waits == "permission"
+                        else _("The coordinator is waiting for your answer"), "/p/%s/coordinateur" % slug)
             if pending:
                 what = wanted(pending[0])
                 add("%s/coordinateur/autorisation" % slug, _("%s: permission to give") % slug,
@@ -5900,7 +5927,7 @@ def folder_view(path):
     else:
         repos = []
     known = {root: slug for slug, root in project_roots().items()}
-    default = known.get(path) or (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path)).strip("-") or _("project"))[:40]
+    default = known.get(path) or free_project_name(path)
     recents = []
     for folder in list(reversed(sorted(trust)))[:40]:
         if len(recents) >= 8 or time.time() > deadline + 0.8:
@@ -5941,14 +5968,20 @@ def is_root():
     return os.geteuid() == 0
 
 
+COORD_BASE = os.path.expanduser("~/.claude-coord")  # là où l'installeur range la coordination de chaque projet
+
+
+def free_project_name(path):
+    """Le nom à proposer pour un nouveau projet : celui de son dossier, suivi de -2, -3… s'il est déjà pris."""
+    name = (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path)).strip("-") or _("project"))[:36]
+    return naming.free_name(name, path, COORD_BASE, naming.known(FRONT, COORD_BASE))
+
+
 def install_project(path, name, tests, settings):
     """Installe (ou met à jour) un projet dans ce dossier. Renvoie (réussi, lignes à montrer)."""
     if not os.path.isfile(INSTALLER):
         return False, [_("The installation script was not found on this computer: run install-coordinator.sh once by hand.")]
-    for slug, root in project_roots().items():
-        if slug == name and root != path:
-            return False, [_("The name %s already belongs to another project (%s). Pick another one.") % (name, short_path(root))]
-    env = {"PROJECT_NAME": name, "KB_BIN": os.path.join(BIN, "kb"), "HELIE_DATA": FRONT,
+    env = {"KB_BIN": os.path.join(BIN, "kb"), "HELIE_DATA": FRONT,
            "COORD_MODEL": settings["coord_model"], "COORD_EFFORT": settings["coord_effort"],
            "CHILD_MODEL": settings["child_model"], "CHILD_EFFORT": settings["child_effort"],
            "ULTRACODE": "on" if settings["ultracode"] else "off", "MAX_CHILDREN": str(settings["max_children"]),
@@ -5959,6 +5992,11 @@ def install_project(path, name, tests, settings):
     if is_root() and "bypassPermissions" in (os.environ.get("PERMISSION_MODE"), project_mode(path)):
         return False, [_(ui.ROOT_NO_BYPASS),  # i18n-ok : ROOT_NO_BYPASS vient de N_()
                        _("Set CHILD_PERMISSION_MODE and COORD_PERMISSION_MODE to auto in coord/config.env, then install again.")]
+    if not naming.config(path).get("COORD_DIR"):  # déjà installé : il garde son nom, que l'installeur relit
+        other = naming.holder(name, path, COORD_BASE, naming.known(FRONT, COORD_BASE))
+        if other:
+            return False, [_("The name %s already belongs to another project (%s). Pick another one.") % (name, short_path(other[2]))]
+        env["PROJECT_NAME"] = name
     if tests:
         env["ALLOW_CMDS"] = tests
     rc, out = run_script(["bash", INSTALLER, "--user"], path, env)
@@ -6016,12 +6054,14 @@ def global_info():
         here = sum(1 for c in kids if c.get("group") == "En attente de toi")  # i18n-ok : identifiant (groupe d'overview.json)
         # Une demande du coordinateur, ou d'une session que le suivi n'a pas encore vue, t'attend aussi.
         known = {c.get("sessionId") for c in kids}
-        here += sum(1 for sid in live if sid not in known) if slug in roots else 0
+        asking = sum(1 for sid in live if sid not in known) if slug in roots else 0
+        waits = coordinator_waits(roots[slug], live, coord) if slug in roots else ""
+        here += asking or bool(waits)
         waiting += here
         counts = {}
         for c in kids:
             counts[c.get("group")] = counts.get(c.get("group"), 0) + 1
-        rows_p.append({"slug": slug, "counts": counts, "waiting": here})
+        rows_p.append({"slug": slug, "counts": counts, "waiting": here, "coordinator": waits})
     active = next((a for a in rows if a.get("active")), None)
     if active and active.get("status") == "relogin_required":
         waiting += 1  # un compte actif à reconnecter t'attend autant qu'un enfant
@@ -6475,8 +6515,7 @@ def chat_view(slug, root, coord, who, show_all=False):
     items = items + en_route
     pending = (_("1 message waiting to be sent.") if waiting == 1 else _("%d messages waiting to be sent.") % waiting) if waiting else ""
     status, status_kind = (_("It is waiting for your permission, below.") if asks else STATUS_TEXT[act]), None  # STATUS_TEXT traduit à la lecture
-    if (act == "blocked" and not asks and (s or {}).get("status") == "idle"
-            and "permission" not in str((s or {}).get("waitingFor") or "")):
+    if act == "blocked" and not asks and not wants_permission(s or {}):
         status = _("It is waiting for your answer.")  # il a fini son tour sur une question : ce n'est pas une demande d'autorisation
     if (not asks and who != "coordinateur" and act in ("blocked", "idle", "asleep")
             and child.get("group") == "Attend une autre PR"):  # c'est la fusion d'une autre PR qu'il attend, pas toi  # i18n-ok : identifiant (groupe d'overview.json)
@@ -6795,10 +6834,11 @@ def index_page(can_act=False, query=""):
     rows = []
     for slug, coord in projects():
         data, age = overview_of(coord)
-        data, _live = with_asks(slug, data)
+        data, live = with_asks(slug, data)
         data = with_live(slug, coord, data)
         active = last_activity(roots.get(slug), data)
         rows.append({"slug": slug, "data": data, "age": age, "quiet": (time.time() - active) if active else None,
+                     "coordinator": coordinator_waits(roots[slug], live, coord) if slug in roots else "",
                      "mode": project_mode(roots[slug]) if slug in roots else ""})
     # Le projet qui a bougé le plus récemment d'abord ; ceux dont on ne connaît aucune activité à la fin, par nom.
     rows.sort(key=lambda r: (r["quiet"] is None, r["quiet"] or 0, r["slug"].lower()))

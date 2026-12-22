@@ -30,7 +30,8 @@ class InstallerFiles(unittest.TestCase):
         self.assertIn("IFS= read -r -d '' I18N_SH < \"$SRC/i18n.sh\" || true", text.split("\n"))
         listed = helie_files(text)
         self.assertEqual(len(listed), len(set(listed)))
-        self.assertEqual(sorted(set(read) | {"i18n.sh"}), sorted(listed))
+        self.assertIn('python3 "$SRC/session_settings.py" merge', text)  # lancé depuis SRC, jamais installé dans un projet
+        self.assertEqual(sorted(set(read) | {"i18n.sh", "session_settings.py"}), sorted(listed))
         for rel in listed:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
 

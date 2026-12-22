@@ -117,6 +117,14 @@ except OSError:
 os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 9>&- &
 }
 
+if [ "${1:-start}" != "status" ]; then
+  # Copie d'un projet installé, pas encore réinstallée ici : elle écrirait dans la coordination de l'original.
+  OWNER="$(cat "$COORD_DIR/PROJECT_ROOT" 2>/dev/null || true)"
+  if [ -n "$OWNER" ] && ! [ "$OWNER" -ef "$ROOT" ] && grep -q -x -F "COORD_DIR='$COORD_DIR'" "$OWNER/coord/config.env" 2>/dev/null; then
+    t "This folder is a copy of another project (%s) and still uses its coordination. Run helie init here first: it gives this one its own." "$OWNER" >&2
+    exit 1
+  fi
+fi
 case "${1:-start}" in
   start|stop)
     if stuck; then

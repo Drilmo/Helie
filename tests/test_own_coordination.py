@@ -1,0 +1,265 @@
+"""Un projet, une coordination : naming.py, session_settings.py, et l'installeur qui s'en sert.
+
+L'installeur tourne avec un HOME temporaire et des doublures pour tout programme extérieur ; rien n'est lancé."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import naming  # noqa: E402
+import session_settings  # noqa: E402
+
+INSTALLER = os.path.join(ROOT, "install-coordinator.sh")
+OUTSIDE = ("claude", "gh", "curl", "launchctl", "defaults", "systemctl", "tailscale", "cswap", "osascript", "open")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="helie-names-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = os.path.join(self.tmp, "home")
+        self.base = os.path.join(self.home, ".claude-coord")
+        self.front = os.path.join(self.base, "_front")
+        os.makedirs(self.front)
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+
+class Names(Folder):
+    """Les règles seules : la liste du front, les marques et les coord/config.env sont écrits à la main."""
+
+    def project(self, rel, name, coord=None, listed=True, marked=True, installed=True):
+        root, coord = self.path(rel), coord or os.path.join(self.base, name)
+        os.makedirs(root, exist_ok=True)
+        os.makedirs(os.path.join(coord, "project"), exist_ok=True)
+        if installed:
+            write(os.path.join(root, "coord", "config.env"), "COORD_DIR='%s'\nPROJECT_NAME='%s'\n" % (coord, name))
+        if listed:
+            with open(os.path.join(self.front, "projects.tsv"), "a", encoding="utf-8") as f:
+                f.write("%s\t%s\t%s\n" % (name, coord, root))
+        if marked:
+            write(os.path.join(coord, naming.OWNER), root + "\n")
+        return root
+
+    def resolve(self, rel, **given):
+        os.makedirs(self.path(rel), exist_ok=True)
+        what, name, coord, other = naming.resolve(self.path(rel), self.base, self.front, **given)
+        return what, name, os.path.relpath(coord, self.base), other and os.path.relpath(other[2], self.tmp)
+
+    def test_a_second_folder_of_the_same_name_gets_its_own(self):
+        self.assertEqual(self.resolve("work/app"), ("new", "app", "app", None))
+        for listed, marked in ((True, False), (False, True)):  # connu du front seulement, ou par sa marque seulement
+            with self.subTest(listed=listed):
+                shutil.rmtree(self.base)
+                os.makedirs(self.front)
+                self.project("work/app", "app", listed=listed, marked=marked)
+                self.assertEqual(self.resolve("clients/app"), ("renamed", "app-2", "app-2", "work/app"))
+        self.project("clients/app", "app-2")
+        self.assertEqual(self.resolve("third/app"), ("renamed", "app-3", "app-3", "work/app"))
+        self.assertEqual(self.resolve("work/app"), ("keep", "app", "app", None))
+        self.assertEqual(self.resolve("clients/app"), ("keep", "app-2", "app-2", None))
+
+    def test_names_that_would_be_confused_are_the_same_name(self):
+        self.project("work/My.App", "My.App")
+        self.assertEqual(self.resolve("clients/my.app")[:2], ("renamed", "my.app-2"))  # même dossier sur un disque de Mac
+        self.project("work/a b", "a b")
+        self.assertEqual(self.resolve("clients/a-b")[:2], ("renamed", "a-b-2"))  # même nom de session, même étiquette
+        self.assertEqual(self.resolve("clients/_front")[:2], ("renamed", "_front-2"))  # dossier d'Helie
+        self.assertEqual(self.resolve("clients/a.b")[:2], ("new", "a.b"))
+
+    def test_a_removed_project_finds_its_coordination_again(self):
+        root = self.project("work/app", "app", listed=False)
+        shutil.rmtree(os.path.join(root, "coord"))
+        self.assertEqual(self.resolve("work/app"), ("keep", "app", "app", None))
+        self.assertEqual(self.resolve("clients/app")[:2], ("renamed", "app-2"))
+        os.remove(os.path.join(self.base, "app", naming.OWNER))  # d'une version sans marque : à qui il est, on l'ignore
+        self.assertEqual(self.resolve("clients/app"), ("new", "app", "app", None))
+
+    def test_a_vanished_folder_is_not_taken_over_silently(self):
+        root = self.project("work/app", "app")
+        os.rename(root, self.path("work/moved"))
+        self.assertEqual(self.resolve("work/moved"), ("keep", "app", "app", None))  # déplacé avec coord/ : le même
+        self.assertEqual(self.resolve("clients/app"), ("gone", "app-2", "app-2", "work/app"))
+        self.assertEqual(self.resolve("clients/app", coord=os.path.join(self.base, "app")), ("keep", "app", "app", None))
+        self.assertEqual(self.resolve("clients/app", name="other"), ("new", "other", "other", None))
+
+    def test_projects_that_share_are_separated_only_by_hand(self):
+        app = os.path.join(self.base, "app")
+        self.project("work/app", "app", listed=False, marked=False)  # la version précédente : le second a pris la place
+        self.project("clients/app", "app")
+        self.assertEqual(self.resolve("clients/app", name="app", coord=app), ("keep", "app", "app", None))  # helie refresh
+        self.assertEqual(self.resolve("work/app"), ("split", "app-2", "app-2", "clients/app"))
+        self.assertEqual(self.resolve("work/app", name="mine"), ("split", "mine", "mine", "clients/app"))
+        self.assertEqual(self.resolve("work/app", name="app"), ("taken", "app", "app", "clients/app"))
+        # une copie d'un projet installé (cp -r) porte son config.env
+        shutil.copytree(self.path("clients/app"), self.path("clients/copy"))
+        self.assertEqual(self.resolve("clients/copy"), ("split", "copy", "copy", "clients/app"))
+
+    def test_two_listed_projects_that_share_are_told(self):
+        shared = os.path.join(self.base, "App")
+        self.project("work/App", "App", coord=shared)
+        os.symlink(shared, os.path.join(self.base, "link"))  # comme « app » et « App » sur un disque de Mac
+        self.project("clients/app", "app", coord=os.path.join(self.base, "link"))
+        for rel, coord, other in (("work/App", shared, "clients/app"), ("clients/app", os.path.join(self.base, "link"), "work/App")):
+            self.assertEqual(self.resolve(rel, coord=coord)[::3], ("shared", other))
+        self.assertEqual(self.resolve("clients/app")[:2], ("split", "app-2"))
+
+    def test_a_given_name_or_folder_that_is_taken_is_refused(self):
+        self.project("work/app", "app")
+        self.assertEqual(self.resolve("clients/x", name="APP")[0], "taken")
+        self.assertEqual(self.resolve("clients/x", coord=os.path.join(self.base, "app"))[0], "held")
+        write(os.path.join(self.base, "notes", "a.txt"), "x")  # pas une coordination
+        self.assertEqual(self.resolve("clients/notes")[:2], ("renamed", "notes-2"))
+        self.assertEqual(self.resolve("clients/x", name="notes")[0], "taken")
+        # un second projet dans un dossier choisi à la main : son nom reste à lui
+        self.assertEqual(self.resolve("clients/app", coord=self.path("elsewhere"))[:2], ("keep", "app-2"))
+
+
+class Settings(unittest.TestCase):
+    NEW = {"crossSessionInbound": "accept", "disableClaudeAiConnectors": True, "allowedMcpServers": [{"serverName": "helie"}],
+           "hooks": {"PreToolUse": [{"hooks": [{"command": "python3 '/w/app/coord/session-context.py'"}]}]},
+           "permissions": {"allow": ["a", "b"], "deny": ["d"]}}
+
+    def changed(self, **kw):
+        return dict(json.loads(json.dumps(self.NEW)), **kw)
+
+    def test_your_additions_are_not_a_new_version(self):
+        for cur in (self.changed(), self.changed(permissions={"allow": ["mine", "b", "a"], "deny": ["d", "old port"]}),
+                    self.changed(allowedMcpServers=[{"serverName": "helie"}, {"serverUrl": "u"}], disableClaudeAiConnectors=False),
+                    self.changed(env={"X": "1"})):
+            self.assertTrue(session_settings.nothing_new(self.NEW, cur), cur)
+        for cur in (self.changed(permissions={"allow": ["a"], "deny": ["d"]}), self.changed(permissions={"allow": ["a", "b"]}),
+                    self.changed(crossSessionInbound="ask"), self.changed(hooks={}), {}, self.changed(permissions=None)):
+            self.assertFalse(session_settings.nothing_new(self.NEW, cur), cur)
+
+    def test_paths_follow_the_project(self):
+        doc = {"a": ["Read(//w/app/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/w/app/x*)", "python3 '/w/app/coord/x'", "/w/app"]}
+        self.assertEqual(session_settings.move(doc, [("/w/app", "/new")])["a"],
+                         ["Read(//new/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/new/x*)", "python3 '/new/coord/x'", "/new"])
+
+
+class Installed(Folder):
+    def setUp(self):
+        super().setUp()
+        shims = self.path("shims")
+        for name in OUTSIDE:
+            write(os.path.join(shims, name), "#!/bin/sh\nexit 1\n")
+            os.chmod(os.path.join(shims, name), 0o755)
+        self.env = {"HOME": self.home, "PATH": shims + ":/usr/bin:/bin:/usr/sbin:/sbin", "HELIE_LANG": "en", "FRONT": "off",
+                    "AUTOSTART": "off", "FRONT_PORT": "18765", "LANG": "en_US.UTF-8"}
+
+    def init(self, rel, code=0, **env):
+        root = self.path(rel)
+        if not os.path.isdir(os.path.join(root, ".git")):
+            os.makedirs(root, exist_ok=True)
+            subprocess.run(["git", "init", "-q"], cwd=root, env=self.env, check=True)
+        r = subprocess.run(["bash", INSTALLER], cwd=root, env=dict(self.env, **env), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def refresh(self):
+        r = subprocess.run([sys.executable, "-m", "helie", "refresh"], cwd=ROOT, env=dict(self.env, PYTHONPATH=ROOT),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def config(self, rel):
+        c = naming.config(self.path(rel))
+        return c["PROJECT_NAME"], os.path.relpath(c["COORD_DIR"], self.base), c["COORD_NAME"]
+
+    def listed(self):
+        return {line.split("\t")[0]: os.path.relpath(line.split("\t")[2], self.tmp)
+                for line in read(os.path.join(self.front, "projects.tsv")).splitlines()}
+
+    def new_files(self):
+        return [os.path.join(d, f) for d, _s, files in os.walk(self.tmp) for f in files if f.endswith(".new")]
+
+    def test_same_name_then_copy_then_move(self):
+        self.init("work/app")
+        self.assertIn("already belongs to another project (%s): this one is called app-2." % self.path("work/app"), self.init("clients/app"))
+        self.assertEqual(self.config("clients/app"), ("app-2", "app-2", "coordinator-app-2"))
+        self.assertEqual(self.listed(), {"app": "work/app", "app-2": "clients/app"})
+        instructions = os.path.join(self.base, "app", "project", "INSTRUCTIONS.md")
+        write(instructions, "mine\n")
+
+        shutil.copytree(self.path("work/app"), self.path("work/copy"))
+        for script in ("watch.sh", "start-coordinator.sh"):  # avant helie init, la copie n'écrit rien chez l'original
+            r = subprocess.run(["bash", "coord/" + script], cwd=self.path("work/copy"), env=self.env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("This folder is a copy of another project (%s)" % self.path("work/app"), r.stderr)
+        self.assertIn("It now has its own, under the name copy", self.init("work/copy"))
+        self.assertEqual(self.config("work/copy"), ("copy", "copy", "coordinator-copy"))
+        for name in ("child-settings.json", "coordinator-settings.json"):
+            text = read(self.path("work/copy", "coord", name))
+            for old in (self.path("work/app") + "/", os.path.join(self.base, "app") + "/"):
+                self.assertNotIn(old, text)
+            self.assertIn(self.path("work/copy") + "/", text)
+            self.assertIn(os.path.join(self.base, "copy") + "/", text)
+        self.assertEqual(read(instructions), "mine\n")
+        self.assertEqual(self.config("work/app"), ("app", "app", "coordinator-app"))
+
+        os.rename(self.path("clients/app"), self.path("moved"))
+        self.init("moved")
+        self.assertEqual(self.config("moved"), ("app-2", "app-2", "coordinator-app-2"))
+        self.assertNotIn(self.path("clients/app"), read(self.path("moved/coord/child-settings.json")))
+        self.assertEqual(self.listed(), {"app": "work/app", "copy": "work/copy", "app-2": "moved"})
+        self.assertEqual(self.new_files(), [])
+
+    def test_a_vanished_project_is_asked_about_and_nothing_is_installed(self):
+        self.init("work/app")
+        shutil.rmtree(self.path("work/app"))
+        said = self.init("clients/app", code=1)
+        coord = os.path.join(self.base, "app")
+        self.assertIn("COORD_DIR='%s' helie init" % coord, said)
+        self.assertIn("PROJECT_NAME='app-2' helie init", said)
+        self.assertFalse(os.path.exists(self.path("clients/app/coord")))
+        self.init("clients/app", COORD_DIR=coord)
+        self.assertEqual(self.config("clients/app"), ("app", "app", "coordinator-app"))
+        self.assertEqual(self.listed(), {"app": "clients/app"})
+
+    def test_a_refresh_leaves_no_new_file_for_your_additions(self):
+        self.init("work/app", ALLOW_CMDS="npm test,make lint")
+        settings = self.path("work/app/coord/child-settings.json")
+        doc = json.loads(read(settings))
+        doc["permissions"]["allow"].append("Bash(by hand *)")
+        doc["allowedMcpServers"].append({"serverUrl": "https://mcp.example"})
+        doc["disableClaudeAiConnectors"] = False
+        write(settings, json.dumps(doc))
+        config = self.path("work/app/coord/config.env")
+        write(config, read(config).replace("WATCH_INTERVAL='60'", "WATCH_INTERVAL='30'") + "MINE='1'\n")
+        before = read(settings), read(config)
+        self.assertNotIn(".new", self.refresh())
+        self.assertEqual((read(settings), read(config)), before)
+        self.assertNotIn("No test command declared", self.init("work/app"))
+        said = self.init("work/app", ALLOW_CMDS="pytest -q")  # donné à un projet déjà installé : appliqué
+        self.assertNotIn(".new", said)
+        self.assertEqual([r for r in json.loads(read(settings))["permissions"]["allow"] if "pytest" in r], ["Bash(pytest -q *)"])
+        self.assertEqual(self.new_files(), [])
+        # une règle d'Helie retirée à la main manque : la nouvelle version est bien proposée
+        doc = json.loads(read(settings))
+        doc["permissions"]["allow"].remove("Bash(gh pr view *)")
+        write(settings, json.dumps(doc))
+        self.assertIn("new version in coord/child-settings.json.new", self.refresh())
+
+
+if __name__ == "__main__":
+    unittest.main()

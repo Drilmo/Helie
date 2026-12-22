@@ -269,7 +269,7 @@ dans les Réglages de la page du projet. La liste complète est en tête de `ins
 |---|---|
 | `<projet>/coord/` | les commandes du projet (`start-coordinator.sh`, `front.sh`, `watch.sh`…) |
 | `<projet>/.claude/` ou `~/.claude/` | les agents et le workflow des sessions |
-| `~/.claude-coord/<projet>/` | la coordination : plan, enfants, mémoire, connaissances, journal |
+| `~/.claude-coord/<projet>/` | la coordination : plan, enfants, mémoire, connaissances, journal. Une par projet : un second dossier du même nom devient `<projet>-2` |
 | `~/.claude-coord/_bin/` | les programmes communs : front, recherche, statistiques…, et une copie de l'installeur avec ses fichiers, que le front lance pour ajouter un projet |
 | `~/.claude-coord/_front/` | les données du front (ou le dossier `HELIE_DATA`) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | macOS : le démarrage automatique du front et du superviseur, écrit à leur premier lancement |

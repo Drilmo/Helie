@@ -115,6 +115,52 @@ class Base(unittest.TestCase):
         return [r for r in self.rows_on_disk() if r.get("event") == "rappel"]
 
 
+class TestCoordinateurBloque(Base):
+    """Le coordinateur arrêté sur une question ou une autorisation t'attend autant qu'un enfant."""
+
+    def waits(self, session, live=None):
+        self.overview(kid(group="En cours", mergeError=None))
+        with mock.patch.object(F, "coordinator_session", lambda root, force=False: session), \
+                mock.patch.object(F, "asks_of", lambda slug: live or {}):
+            items = [i for i in F.waiting_items() if "/coordinateur/" in i["key"]]
+            glob = F.global_info()
+            with mock.patch.object(F, "autoswitch_info", lambda: None), mock.patch.object(F, "helie_info", lambda: None), \
+                    mock.patch.object(F, "notify_state", lambda: {}):
+                home = F.index_page(True)
+        return items, glob, home
+
+    def test_question_autorisation_ou_rien(self):
+        base = {"sessionId": "coord", "kind": "background", "state": "blocked", "pid": 1, "status": "idle"}
+        ask = {"coord": [{"id": "0" * 8, "session_id": "coord", "tool_name": "Bash", "tool_input": {"command": "ls"}}]}
+        for session, live, key, said, told in (
+                (base, None, "p/coordinateur/attend", "Le coordinateur attend ta réponse", "attend ta réponse"),
+                (dict(base, pid=None, status=None), None, "p/coordinateur/attend", "Le coordinateur attend ta réponse", "attend ta réponse"),
+                (dict(base, status="waiting", waitingFor="permission prompt"), None, "p/coordinateur/attend",
+                 "Le coordinateur attend ton autorisation", "attend une autorisation"),
+                (base, ask, "p/coordinateur/autorisation", "Le coordinateur demande", "attend une autorisation")):
+            self.act = "blocked"
+            items, glob, home = self.waits(session, live)
+            self.assertEqual([i["key"] for i in items], [key])
+            self.assertIn(said, items[0]["body"])
+            self.assertTrue(items[0]["url"].startswith("/p/p/coordinateur"))
+            self.assertEqual((glob["waiting"], glob["projects"][0]["waiting"]), (1, 1))  # compté une seule fois
+            self.assertIn("1&nbsp;coordinateur attend ta réponse.", home)
+            self.assertIn('<ul class="panneau urgent"><li><a class="ligne va" href="/p/p/coordinateur">', home)
+            self.assertIn("p, " + told, home)
+            self.assertIn("coordinateur en attente de toi</span>, 1 en cours", home)
+        for act in ("busy", "idle", "asleep", "terminal", "none"):
+            self.act = act
+            items, glob, home = self.waits(base if act != "none" else None)
+            self.assertEqual((items, glob["waiting"]), ([], 0), act)
+            self.assertNotIn("panneau urgent", home)
+
+    def test_projet_en_pause(self):
+        self.act = "blocked"
+        with open(os.path.join(self.coord, "PAUSED"), "w", encoding="utf-8"):
+            pass
+        self.assertEqual(self.waits({"sessionId": "coord", "state": "blocked"})[0], [])
+
+
 class TestRelais(Base):
     def test_a_cas_a7_il_a_choisi_d_attendre(self):
         self.a7()

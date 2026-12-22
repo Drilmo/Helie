@@ -52,6 +52,8 @@ packages = ["helie"]
 "i18n.py" = "helie/i18n.py"
 "kb" = "helie/kb"
 "front.py" = "helie/front.py"
+"naming.py" = "helie/naming.py"
+"session_settings.py" = "helie/session_settings.py"
 "front.sh" = "helie/front.sh"
 "ui.py" = "helie/ui.py"
 "planning.py" = "helie/planning.py"
@@ -89,6 +91,8 @@ include = [
     "/autoswitch.py",
     "/stats.py",
     "/codestats.py",
+    "/naming.py",
+    "/session_settings.py",
     "/README.md",
     "/LICENSE",
     "/CHANGELOG.md",
