@@ -770,8 +770,9 @@ def group_of(c):  # i18n-ok : les groupes rendus sont des identifiants d'overvie
     if c.get("paused") and state not in ("working", "blocked", "failed") and not c.get("ask"):
         return "En pause"
     # Il attend la fusion d'autres PR (fichier WAIT) : le superviseur les suit, puis le coordinateur le relance.
-    # Sauf si tu l'as arrêté toi-même : la fusion ne le relance pas, il est arrêté.
-    waits = None if c.get("yours") and state == "stopped" else c.get("waits")
+    waits = c.get("waits")
+    if c.get("yours"):  # arrêté par toi : ni la fusion attendue ni son échec ne le font relancer par le coordinateur
+        state, waits = "stopped", None
     if waits in ("pending", "merged") and state not in ("working", "failed") and not c.get("ask"):
         return "Attend une autre PR"  # i18n-ok : identifiant
     if waits in ("closed", "late") and state != "working":  # la suite n'est plus toute tracée : à toi de voir
@@ -1375,7 +1376,7 @@ def main():
 
         sig = {"state": child["state"], "pr_state": (pr or {}).get("state"), "checks": (pr or {}).get("checks"),
                "review": (pr or {}).get("review"), "comments": (pr or {}).get("comments") or 0,
-               "clean_refused": refused, "ask": bool(child.get("ask")), "merge_error": bool(child.get("mergeError")),
+               "yours": child["yours"], "clean_refused": refused, "ask": bool(child.get("ask")), "merge_error": bool(child.get("mergeError")),
                "waits": child.get("waits"), "waits_at": child.get("waitsAt")}
         if child["paused"]:
             # En pause, rien ne doit lui être demandé (CI, relecture, commentaires, PR attendues) : ces changements ne
@@ -1401,11 +1402,11 @@ def main():
         sigs[name] = sig
         awaited = " ".join(w["url"] for w in child.get("waitsOn") or [])
         yours = _("stopped from the front: not to be resumed unless asked") if child["yours"] else ""
-        if (cli_ok and sig["state"] != before.get("state") and sig["state"] in ("blocked", "failed", "stopped", "done")
+        if yours and cli_ok and not (before.get("yours") and sig["state"] == before.get("state")):
+            events.append((name, "stopped", yours))  # même sans changement d'état : une session en échec le reste
+        elif (cli_ok and sig["state"] != before.get("state") and sig["state"] in ("blocked", "failed", "stopped", "done")
                 and not hushed):
-            if yours:
-                events.append((name, sig["state"], yours))
-            elif child["group"] == "Attend une autre PR":  # i18n-ok : groupe ; il l'a dit au coordinateur : rien à faire avant la fusion
+            if child["group"] == "Attend une autre PR":  # i18n-ok : groupe ; il l'a dit au coordinateur : rien à faire avant la fusion
                 events.append((name, "waiting", awaited))
             elif (child["paused"] and sig["state"] in ("done", "stopped") and not paused and resume_by == "coord-wait"
                   and before.get("state") in ("working", "blocked")):

@@ -237,10 +237,10 @@ def log(text):
         f.write("%s %s\n" % (now(), text))
 
 
-def event(coord, detail):
+def event(coord, detail, kind="account_switched"):
     try:
         with open(os.path.join(coord, "events.log"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"t": now(), "child": "-", "event": "account_switched", "detail": detail},
+            f.write(json.dumps({"t": now(), "child": "-", "event": kind, "detail": detail},
                                ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -265,7 +265,8 @@ def resume_projects(state, step, label):
             said += ", " + (_("1 could not be resumed") if failed == 1 else _("%d could not be resumed") % failed)
         if rc == 124:  # arrêté au milieu : le dire, sinon les autres resteraient arrêtés sans que personne le sache
             said += ", " + _("not finished in time: run coord/resume-child.sh --all for the others")
-        event(p["coord"], _("account %s; %s") % (label, said))
+        # « account_switched » ne réveille pas le coordinateur : rien à faire. S'il en reste à relancer, si.
+        event(p["coord"], _("account %s; %s") % (label, said), "resume_incomplete" if failed or rc == 124 else "account_switched")
         step("%s : %s" % (p["name"], said))
 
 

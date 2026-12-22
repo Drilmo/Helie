@@ -73,8 +73,9 @@ list_children() {  # [nom]
 # Avec --all, un enfant arrêté ou en échec n'est pas relancé s'il avait fini sa tâche, s'il est en pause (une limite d'usage
 # levée ou un changement de compte ne doit pas reprendre ce que tu as mis en pause : seul --paused le relance), si tu l'as
 # arrêté toi-même, ou s'il s'est arrêté pour attendre une autre PR (le coordinateur le relancera à la fusion).
+by_you() { [ -e "$COORD_DIR/children/$name/STOPPED" ] && { [ "$state" = "stopped" ] || [ "$state" = "failed" ]; }; }
 left_alone() {
-  [ -e "$KID/DONE" ] || [ -e "$KID/PAUSED" ] || [ -e "$KID/STOPPED" ] || { [ "$state" = "stopped" ] && [ -s "$KID/WAIT" ]; }
+  [ -e "$KID/DONE" ] || [ -e "$KID/PAUSED" ] || by_you || { [ "$state" = "stopped" ] && [ -s "$KID/WAIT" ]; }
 }
 
 if [ "$PAUSED_MODE" = "1" ]; then
@@ -105,6 +106,7 @@ while read -r id state status sid pid name; do
     # « coord-wait », elle attend la fin de son tour.
     [ -e "$KID/PAUSED" ] || continue
     if [ -e "$COORD_DIR/PAUSED" ]; then t "The project has just been paused: the others are not resumed."; break; fi
+    if by_you; then continue; fi  # arrêté par toi depuis : sa reprise n'est plus demandée
     if [ "$state" = "blocked" ] || { [ "$state" = "working" ] && [ "$status" = "busy" ]; }; then
       # Encore dans le tour commencé avant la pause, ou en attente d'une réponse : il sera relancé à la fin de ce tour,
       # quand le suivi enverra l'événement resume_due.
@@ -184,6 +186,10 @@ if [ "$RESPAWNED" = "1" ]; then sleep 10; fi
 t "Status:"
 while read -r id state status _sid _pid name; do
   [ -n "$id" ] || continue
+  if by_you; then
+    t "- %s: stopped from the front, not to be resumed unless asked (then: coord/resume-child.sh %s)" "$name" "$name"
+    continue
+  fi
   if [ -e "$COORD_DIR/children/$name/PAUSED" ]; then
     if [ -e "$COORD_DIR/children/$name/RESUMING" ]; then
       t "- %s: paused, resume requested" "$name"
@@ -196,12 +202,6 @@ while read -r id state status _sid _pid name; do
     # Il vient de repartir : la liste peut le dire encore au repos. Un second message lui ferait refaire son travail.
     case "$SENT" in *" $name "*) t "- %s: the message that puts it back to work has gone out, nothing to send it" "$name"; continue ;; esac
     if [ -e "$COORD_DIR/children/$name/DONE" ]; then t "- %s: finished, reachable by message" "$name"; continue; fi ;;
-  esac
-  case "$state" in stopped|failed)
-    if [ -e "$COORD_DIR/children/$name/STOPPED" ]; then
-      t "- %s: stopped from the front, not to be resumed unless asked (then: coord/resume-child.sh %s)" "$name" "$name"
-      continue
-    fi ;;
   esac
   case "$state/$status" in
     done/-)       t "- %s: finished, asleep (to write to it: coord/resume-child.sh %s)" "$name" "$name" ;;

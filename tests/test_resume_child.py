@@ -175,15 +175,19 @@ class Project(unittest.TestCase):
         said, state = [], {"paused": [], "relaunched": {}}
         self.assertEqual(accounts.run(["sh", "-c", "echo resuming a; sleep 5"], timeout=0.5, partial=True)[:2], (124, "resuming a\n"))
         self.assertEqual(accounts.run(["sh", "-c", "echo resuming a; sleep 5"], timeout=0.5)[:2], (124, ""))
+        kinds = []
         for code, err, want, told in ((0, r.stderr, {}, "2 "), (0, r.stderr.splitlines()[0], {"p": 1}, "1 "), (0, "", {"p": 2}, ""),
                                       (124, "", {"p": 2}, "pas fini à temps")):
             state["relaunched"].clear()
             with mock.patch.object(accounts, "projects", lambda: [{"name": "p", "root": self.root, "coord": self.coord}]), \
                     mock.patch.object(accounts, "run", lambda *a, **k: (code, r.stdout, err)), \
-                    mock.patch.object(accounts, "event", lambda coord, text: said.append(text)):
+                    mock.patch.object(accounts, "event", lambda coord, text, kind: (said.append(text), kinds.append(kind))):
                 accounts.resume_projects(state, lambda text: None, "2")
             self.assertEqual(state["relaunched"], want)
             self.assertEqual(("pu être relancé" in said[-1], told in said[-1].split(";")[1]), (bool(err), True), said[-1])
+        self.assertEqual(kinds, ["resume_incomplete"] * 2 + ["account_switched", "resume_incomplete"])
+        self.assertTrue(F.events_urgent([{"t": "2026-01-01T00:00:00", "child": "-", "event": "resume_incomplete", "detail": ""}],
+                                        self.root, None, time.time()))  # il réveille le coordinateur
 
     def test_a_child_resumed_meanwhile_is_left_alone(self):
         self.children(a=("stopped", None), b=("stopped", None))
@@ -295,14 +299,24 @@ class Project(unittest.TestCase):
         did, r = self.resume("--paused")
         self.assertEqual(did, ["respawn id-a"])
         self.assertIn("To resume with a message: a", r.stdout)
+        self.children(a=("stopped", None, "PAUSED", "STOPPED"), b=("stopped", None, "PAUSED"))
+        did, r = self.resume("--paused")  # a : tu l'as arrêté depuis
+        self.assertEqual(did, ["respawn id-b"])
+        self.assertIn("- a: stopped from the front, not to be resumed unless asked", r.stdout)
 
     def test_the_coordinator_knows_the_stop_is_yours(self):
         self.children(a=("working", "busy"), b=("working", "busy"))
         self.one_pass()
         self.children(a=("stopped", None, "STOPPED"), b=("stopped", None))
         self.one_pass()
-        self.assertEqual({c: d for c, ev, d in self.events() if ev == "stopped"},
-                         {"a": "stopped from the front: not to be resumed unless asked", "b": ""})
+        yours = "stopped from the front: not to be resumed unless asked"
+        self.assertEqual({c: d for c, ev, d in self.events() if ev == "stopped"}, {"a": yours, "b": ""})
+        self.children(b=("failed", "idle"))
+        self.assertEqual(self.one_pass()["b"]["group"], "En attente de toi")
+        self.children(b=("failed", None, "STOPPED"))  # tu l'arrêtes : elle reste « en échec », mais c'est ton arrêt
+        for _again in range(2):
+            self.assertEqual(self.one_pass()["b"]["group"], "Arrêté")
+        self.assertEqual([(ev, d) for c, ev, d in self.events() if c == "b"], [("stopped", ""), ("failed", ""), ("stopped", yours)])
 
     def test_your_stop_wins_over_the_pr_it_was_waiting_for(self):
         for mark, group, events in (((), "Attend une autre PR", {"waiting", "waits_merged"}), (("STOPPED",), "Arrêté", {"stopped", "waits_merged"})):

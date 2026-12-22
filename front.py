@@ -4586,6 +4586,7 @@ EVENT_WORDS = Texts({"merged": N_("PR merged"), "cleaned": N_("session tidied aw
                      "stalled": N_("no longer moving"), "waiting": N_("waiting for another PR"),
                      "waits_merged": N_("awaited PRs merged"), "waits_late": N_("not resumed after the merge"),
                      "waits_closed": N_("awaited PR closed"), "paused": N_("paused"), "resume_due": N_("to resume"),
+                     "resume_incomplete": N_("children left to resume"),
                      "rappel": N_("reminder to the coordinator")})  # clés : événements d'events.log (identifiants)
 EVENT_SETTLE = 20    # secondes laissées au dernier événement pour que ceux du même passage arrivent avec lui
 EVENT_GAP = 120      # au plus une remise toutes les deux minutes par projet
