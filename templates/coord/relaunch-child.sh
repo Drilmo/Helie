@@ -58,6 +58,8 @@ if [ -d "$WORKDIR/.claude/worktrees/$NAME" ]; then
 else
   cd "$WORKDIR"
 fi
+# La marque « arrêté par toi » est mise de côté, pas effacée à la fin : si tu l'arrêtes pendant ce temps, la tienne reste.
+mv -f "$DIR/STOPPED" "$DIR/STOPPED.old" 2>/dev/null || true
 MCP=()
 if [ -f "$ROOT/coord/mcp.json" ]; then MCP=(--mcp-config "$ROOT/coord/mcp.json"); fi
 if OUT="$(claude --resume "$SID" --bg \
@@ -71,10 +73,11 @@ if OUT="$(claude --resume "$SID" --bg \
     ${EXTRA[@]+"${EXTRA[@]}"} \
     "$MSG" 2>&1)"; then
   printf '%s\n' "$MODE" > "$DIR/MODE"
-  rm -f "$DIR/STOPPED"  # il repart : ce n'est plus toi qui le tiens arrêté
+  rm -f "$DIR/STOPPED.old"
   printf '%s\n' "$OUT" | grep -E 'backgrounded|note:' || true
   t "relaunching %s in mode %s" "$NAME" "$MODE"
 else
+  mv -f "$DIR/STOPPED.old" "$DIR/STOPPED" 2>/dev/null || true
   printf '%s\n' "$OUT" >&2
   exit 1
 fi

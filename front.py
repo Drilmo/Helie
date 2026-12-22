@@ -2081,6 +2081,7 @@ def deliver_batch(coord, root, who, s):
             return "\n\n".join(r["text"] for r in rows if r["id"] in taken)
         return box_edit(coord, who, change)
 
+    began = time.time()
     try:
         ok, why = deliver(root, s, final_text)
     except Exception as exc:  # la remise n'a pas pu se faire : le message le dit, rien n'est perdu
@@ -2100,7 +2101,7 @@ def deliver_batch(coord, root, who, s):
                 r.update(state="failed", why=why)
     box_edit(coord, who, settle)
     if ok and taken and who != "coordinateur":
-        clear_stopped(coord, who)
+        clear_stopped(coord, who, began)
     for key, at in list(_BOX_DONE.items()):
         if now - at > 3600:
             _BOX_DONE.pop(key, None)
@@ -2142,15 +2143,16 @@ def deliver_pending():
         deliver_batch(coord, root, who, s)
 
 
-def drop_wake(coord, who):
+def drop_wake(coord, who, resume=False):
     """Retire de la file les messages qui devaient remettre au travail une session arrêtée ou en échec. Celui d'un enfant
-    en pause reste : il lève sa pause, et attend la fin de son tour."""
-    if any(r["state"] == "queued" and is_wake(r["text"]) for r in outbox(coord).get(who) or []):
-        box_edit(coord, who, lambda rows: rows.__setitem__(slice(None), [
-            r for r in rows if not (r["state"] == "queued" and is_wake(r["text"]) and not is_resume(r["text"]))]))
+    en pause (il lève sa pause, et attend la fin de son tour) ne part qu'avec resume : tu viens d'arrêter cet enfant."""
+    def useless(r):
+        return r["state"] == "queued" and is_wake(r["text"]) and (resume or not is_resume(r["text"]))
+    if any(useless(r) for r in outbox(coord).get(who) or []):
+        box_edit(coord, who, lambda rows: rows.__setitem__(slice(None), [r for r in rows if not useless(r)]))
 
 
-_REVIVED = {}  # conversation -> depuis quand on la voit « working » sans processus
+_REVIVED = {}  # conversation -> (depuis quand, vue la dernière fois quand) « working » sans processus
 
 
 def being_revived(s):
@@ -2160,7 +2162,12 @@ def being_revived(s):
     if not sid or s.get("state") != "working" or s.get("pid"):
         _REVIVED.pop(sid, None)
         return False
-    return time.time() - _REVIVED.setdefault(sid, time.time()) < 30
+    now = time.time()
+    since, seen = _REVIVED.get(sid) or (now, now)
+    if now - seen > 60:  # une mort d'avant : tant qu'un message attend, on repasse ici toutes les cinq secondes
+        since = now
+    _REVIVED[sid] = (since, now)
+    return now - since < 30
 
 
 def outbox_worker():
@@ -2737,21 +2744,32 @@ def stop_by_hand(root, coord, who):
     et à coord/resume-child.sh --all, pour que rien ne le relance à ta place. Elle tombe dès qu'il repart."""
     if who == "coordinateur":
         return stop_session(root, who)
+    mark = os.path.join(coord, "children", who, "STOPPED")
+    had = os.path.exists(mark)
     try:  # avant l'arrêt : un passage du suivi peut tomber juste après
-        open(os.path.join(coord, "children", who, "STOPPED"), "w").close()
+        open(mark, "w").close()
+        os.utime(mark)
     except OSError:
         pass
     ok, why = stop_session(root, who)
-    if ok:
-        drop_wake(coord, who)
-    else:
-        clear_stopped(coord, who)
+    if not ok and not had and (find_session(root, who) or {}).get("pid"):
+        clear_stopped(coord, who)  # l'arrêt a raté, il travaille encore
+        return ok, why
+    # Arrêté, ou déjà arrêté (une page en retard, un second appui) : dans les deux cas, tu ne veux pas qu'il reparte.
+    drop_wake(coord, who, resume=True)
+    try:  # en pause, sa reprise n'est plus demandée : le front la propose de nouveau
+        os.remove(os.path.join(coord, "children", who, "RESUMING"))
+    except OSError:
+        pass
     return ok, why
 
 
-def clear_stopped(coord, name):
+def clear_stopped(coord, name, before=None):
+    """Retire la marque « arrêté par toi », sauf si elle a été posée après before : tu viens de l'arrêter de nouveau."""
+    mark = os.path.join(coord, "children", name, "STOPPED")
     try:
-        os.remove(os.path.join(coord, "children", name, "STOPPED"))
+        if before is None or os.path.getmtime(mark) <= before:
+            os.remove(mark)
     except OSError:
         pass
 

@@ -76,12 +76,13 @@ def find_cswap():
     return None
 
 
-def run(cmd, timeout=120, cwd=None):
+def run(cmd, timeout=120, cwd=None, partial=False):
+    """Lance un programme. Délai dépassé : code 124, et ce qu'il avait déjà écrit si partial est vrai."""
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd)
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired:
-        return 124, "", _("timed out")
+    except subprocess.TimeoutExpired as exc:
+        return 124, (exc.stdout or b"").decode("utf-8", "replace") if partial else "", _("timed out")
     except OSError as exc:
         return 127, "", str(exc)
 
@@ -249,7 +250,7 @@ def resume_projects(state, step, label):
     """Relance, dans chaque projet, les enfants arrêtés en cours de tâche, puis le note dans le journal du coordinateur."""
     for p in projects():
         rc, out, err = run(["bash", os.path.join(p["root"], "coord", "resume-child.sh"), "--all"],
-                           timeout=300, cwd=p["root"])
+                           timeout=300, cwd=p["root"], partial=True)
         if "en pause" in err or "paused" in err:  # i18n-ok : sortie lue de resume-child.sh, en français ou en anglais
             state["paused"].append(p["name"])
             step(_("%s: paused, nothing is resumed") % p["name"])
@@ -262,6 +263,8 @@ def resume_projects(state, step, label):
             state["relaunched"][p["name"]] = relaunched
         if failed:
             said += ", " + (_("1 could not be resumed") if failed == 1 else _("%d could not be resumed") % failed)
+        if rc == 124:  # arrêté au milieu : le dire, sinon les autres resteraient arrêtés sans que personne le sache
+            said += ", " + _("not finished in time: run coord/resume-child.sh --all for the others")
         event(p["coord"], _("account %s; %s") % (label, said))
         step("%s : %s" % (p["name"], said))
 

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # Sessions en arrière-plan des enfants de ce projet, une par ligne :
-# <id> <état> <activité> <id de conversation> <nom>.
-# Usage : claude agents --json --all | child-sessions.py <COORD_DIR> <ROOT> [nom]
+# <id> <état> <activité> <id de conversation> <nom>, avec le numéro du processus (ou -) avant le nom si --pid est donné.
+# Usage : claude agents --json --all | child-sessions.py <COORD_DIR> <ROOT> [nom] [--pid]
 import json, os, sys
 
+pids = "--pid" in sys.argv
+if pids:
+    sys.argv.remove("--pid")
 coord, root = sys.argv[1], os.path.realpath(sys.argv[2])
 only = sys.argv[3] if len(sys.argv) > 3 else None
 raw = sys.stdin.read()
@@ -28,4 +31,5 @@ for s in data:
         latest[name] = s
 for name in sorted(latest):
     s = latest[name]
-    print(s["id"], s.get("state") or "?", s.get("status") or "-", s.get("sessionId") or "-", name)
+    print(s["id"], s.get("state") or "?", s.get("status") or "-", s.get("sessionId") or "-",
+          *([s.get("pid") or "-"] if pids else []), name)

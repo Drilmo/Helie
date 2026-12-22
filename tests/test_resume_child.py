@@ -26,7 +26,10 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[1:]
 rows = json.load(open("sessions.json"))
 if args[0] == "agents":
-    print(json.dumps(rows)); sys.exit()
+    n = int(open("reads").read() or 0) + 1 if os.path.exists("reads") else 0
+    if n: open("reads", "w").write(str(n))
+    lost = open("lost").read().split() if os.path.exists("lost") else []
+    print("" if str(n) in lost else json.dumps(rows)); sys.exit()
 open("stdin.log", "a").write(sys.stdin.read())
 open("calls.log", "a").write(" ".join(args) + "\\n")
 if args[0] == "--resume" and os.path.exists("refuse"):
@@ -41,10 +44,9 @@ for s in list(rows):
             print("this started a copy as x"); rows.append(dict(s, id="copie", startedAt=99))
         else:
             s.update(state="working", pid=3, status="idle" if os.path.exists("slow") else "busy")
-        also = os.path.exists("also") and open("also").read()
-        for o in rows:  # quelqu'un d'autre relance un autre enfant pendant ce temps
-            if also and o["name"] == also: o.update(state="working", pid=4, status="busy")
 json.dump(rows, open("sessions.json", "w"))
+if args[0] == "--resume" and os.path.exists("meanwhile.py"):  # ce que quelqu'un d'autre fait pendant ce temps
+    exec(open("meanwhile.py").read())
 """
 
 
@@ -57,7 +59,7 @@ class Project(unittest.TestCase):
         self.root, self.coord, self.bin = (os.path.join(self.tmp, n) for n in ("projet", "coord", "bin"))
         for d in (os.path.join(self.root, "coord"), os.path.join(self.coord, "children"), self.bin, os.path.join(self.tmp, "home")):
             os.makedirs(d)
-        for name in ("resume-child.sh", "child-sessions.py", "overview.py", "set-mode.sh"):
+        for name in ("resume-child.sh", "child-sessions.py", "overview.py", "set-mode.sh", "child-opts.sh"):
             shutil.copy(os.path.join(ROOT, "templates", "coord", name), os.path.join(self.root, "coord", name))
         shutil.copy(os.path.join(ROOT, "i18n.sh"), os.path.join(self.root, "coord", "i18n.sh"))
         self.put("projet/coord/config.env", "COORD_DIR='%s'\nCHILD_PERMISSION_MODE='auto'\n" % self.coord)
@@ -65,6 +67,7 @@ class Project(unittest.TestCase):
         self.put("bin/claude", CLAUDE, 0o755)
         self.put("bin/sleep", "#!/bin/bash\nexit 0\n", 0o755)
         self.put("bin/gh", "#!/bin/bash\nexit 1\n", 0o755)
+        self.meanwhile("")
         self.env = dict(os.environ, HOME=os.path.join(self.tmp, "home"), HELIE_LANG="en",
                         PATH=self.bin + os.pathsep + os.environ["PATH"])
 
@@ -74,6 +77,36 @@ class Project(unittest.TestCase):
             f.write(text)
         os.chmod(path, mode)
 
+    def meanwhile(self, code):
+        """Ce qui arrive pendant la première relance : code, avec rows (les sessions) et mark(nom, marque)."""
+        self.put("bin/meanwhile.py", "def mark(who, name): open(os.path.join(%r, 'children', who, name), 'w').close()\n"
+                 "def now(who, *v): [s.update(state=v[0], status=v[1], pid=v[2]) for s in rows if s['name'] == who]\n"
+                 "%s\njson.dump(rows, open('sessions.json', 'w')); os.remove('meanwhile.py')\n" % (self.coord, code))
+
+    def real_relaunch(self):
+        with open(os.path.join(ROOT, "templates", "coord", "relaunch-child.sh"), encoding="utf-8") as f:
+            self.put("projet/coord/relaunch-child.sh", f.read(), 0o755)
+
+    def marked(self, name, mark="STOPPED"):
+        return os.path.exists(os.path.join(self.coord, "children", name, mark))
+
+    def one_pass(self):
+        r = subprocess.run(["python3", "coord/overview.py", self.root], cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.coord, "overview.json"), encoding="utf-8") as f:
+            return {c["name"]: c for c in json.load(f)["children"]}
+
+    def events(self):
+        with open(os.path.join(self.coord, "events.log"), encoding="utf-8") as f:
+            return [(e["child"], e["event"], e["detail"]) for e in map(json.loads, f)]
+
+    def set_mode(self, mode="acceptEdits"):
+        self.put("bin/calls.log", "")
+        r = subprocess.run(["bash", "coord/set-mode.sh", mode], cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(self.bin, "calls.log"), encoding="utf-8") as f:
+            return [" ".join(c.split()[:2]) for c in f], r.stdout
+
     def children(self, **kids):
         """nom=(état, activité, *marques) : ses sessions et ses fichiers de suivi."""
         rows = []
@@ -82,7 +115,7 @@ class Project(unittest.TestCase):
             for mark in marks:
                 self.put("coord/children/%s/%s" % (name, mark), "https://github.com/a/b/pull/1\n" if mark == "WAIT" else "")
             rows.append({"id": "id-" + name, "sessionId": "sid-" + name, "name": name, "kind": "background", "cwd": self.root,
-                         "startedAt": n, "state": state, "status": status, "pid": 1 if status else None})
+                         "startedAt": n, "state": state, "status": status, "pid": 99999999 if status else None})
         self.put("bin/sessions.json", json.dumps(rows))
 
     def sessions(self):
@@ -102,15 +135,16 @@ class Project(unittest.TestCase):
     def test_all_puts_the_stopped_children_back_to_work(self):
         self.children(a=("stopped", None), b=("failed", None), c=("failed", "idle"), d=("stopped", None, "DONE"),
                       e=("stopped", None, "PAUSED"), f=("stopped", None, "STOPPED"), g=("stopped", None, "WAIT"),
-                      h=("failed", None, "WAIT", "STOPPED"), i=("working", None), j=("working", "busy"), k=("done", None),
+                      h=("failed", None, "WAIT"), m=("failed", None, "STOPPED"), i=("working", None), j=("working", "busy"), k=("done", None),
                       l=("blocked", "idle"))
         did, r = self.resume("--all")
         self.assertEqual(did, ["--resume sid-a --bg <message>", "--resume sid-b --bg <message>",
                                "stop id-c", "--resume sid-c --bg <message>",  # encore ouverte : arrêtée d'abord
-                               "--resume sid-h --bg <message>"])  # en échec : ce n'est ni ton arrêt ni l'attente d'une PR
+                               "--resume sid-h --bg <message>"])  # en échec : ce n'est pas l'attente d'une PR
         self.assertEqual(r.stdout.count("resuming "), 4)
         self.assertNotIn("copie", [s["id"] for s in self.sessions()])
-        self.assertIn("- f: stopped from the front, not to be resumed unless asked", r.stdout)
+        for name in "fm":  # une session en échec que tu arrêtes reste « en échec » (mesuré)
+            self.assertIn("- %s: stopped from the front, not to be resumed unless asked" % name, r.stdout)
         self.assertIn("- g: stopped\n", r.stdout)
 
     def test_one_child_by_name(self):
@@ -139,10 +173,13 @@ class Project(unittest.TestCase):
         accounts = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(accounts)
         said, state = [], {"paused": [], "relaunched": {}}
-        for err, want, told in ((r.stderr, {}, "2 "), (r.stderr.splitlines()[0], {"p": 1}, "1 "), ("", {"p": 2}, "")):
+        self.assertEqual(accounts.run(["sh", "-c", "echo resuming a; sleep 5"], timeout=0.5, partial=True)[:2], (124, "resuming a\n"))
+        self.assertEqual(accounts.run(["sh", "-c", "echo resuming a; sleep 5"], timeout=0.5)[:2], (124, ""))
+        for code, err, want, told in ((0, r.stderr, {}, "2 "), (0, r.stderr.splitlines()[0], {"p": 1}, "1 "), (0, "", {"p": 2}, ""),
+                                      (124, "", {"p": 2}, "pas fini à temps")):
             state["relaunched"].clear()
             with mock.patch.object(accounts, "projects", lambda: [{"name": "p", "root": self.root, "coord": self.coord}]), \
-                    mock.patch.object(accounts, "run", lambda *a, **k: (0, r.stdout, err)), \
+                    mock.patch.object(accounts, "run", lambda *a, **k: (code, r.stdout, err)), \
                     mock.patch.object(accounts, "event", lambda coord, text: said.append(text)):
                 accounts.resume_projects(state, lambda text: None, "2")
             self.assertEqual(state["relaunched"], want)
@@ -150,9 +187,42 @@ class Project(unittest.TestCase):
 
     def test_a_child_resumed_meanwhile_is_left_alone(self):
         self.children(a=("stopped", None), b=("stopped", None))
-        self.put("bin/also", "b")  # pendant que a est relancé, toi ou le front relancez b
+        self.meanwhile("now('b', 'working', 'busy', 4)")  # pendant que a est relancé, toi ou le front relancez b
         self.assertEqual(self.resume("--all")[0], ["--resume sid-a --bg <message>"])
         self.assertEqual(len(self.sessions()), 2)
+
+    def test_what_you_do_meanwhile_counts(self):
+        self.children(a=("stopped", None), b=("failed", "idle"), c=("stopped", None))
+        self.meanwhile("mark('b', 'STOPPED')")
+        self.assertEqual(self.resume("--all")[0], ["--resume sid-a --bg <message>", "--resume sid-c --bg <message>"])
+        self.children(a=("stopped", None), b=("stopped", None), c=("stopped", None))
+        self.meanwhile("open(%r, 'w').close()" % os.path.join(self.coord, "PAUSED"))
+        did, r = self.resume("--all")
+        self.assertEqual(did, ["--resume sid-a --bg <message>"])
+        self.assertIn("The project has just been paused", r.stdout)
+        self.assertEqual(r.stderr, "")  # accounts.py y lirait que tout le projet était en pause
+
+    def test_a_lost_reading_neither_skips_nor_miscounts(self):
+        self.children(a=("stopped", None), b=("stopped", None))
+        for lost, did, failed in (("3", "ab", 0), ("3 4", "b", 1)):  # 1 : le compteur part de là ; 2 : la liste du début
+            self.children(a=("stopped", None), b=("stopped", None))
+            self.put("bin/reads", "1")
+            self.put("bin/lost", lost)
+            got, r = self.resume("--all")
+            self.assertEqual(got, ["--resume sid-%s --bg <message>" % n for n in did])
+            self.assertEqual((r.stdout.count("resuming "), r.stderr.count("failed")), (2, failed))
+
+    def test_no_message_while_the_process_lives(self):
+        alive = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        self.children(a=("failed", "idle"))
+        rows = self.sessions()
+        rows[0]["pid"] = alive.pid
+        self.put("bin/sessions.json", json.dumps(rows))
+        did, r = self.resume("--all")
+        self.assertEqual(did, ["stop id-a"])  # il ferait naître une copie
+        self.assertIn("relaunch of a failed", r.stderr)
 
     def test_no_second_message_is_asked_for(self):
         self.put("bin/slow", "")  # la session vient de repartir, la liste la dit encore au repos
@@ -164,15 +234,30 @@ class Project(unittest.TestCase):
         self.assertIn("- a: finished, reachable by message", self.resume("a")[1].stdout)
 
     def test_your_stop_mark_falls_with_the_message(self):
-        self.children(a=("stopped", None, "STOPPED"))
-        self.resume("a")
-        self.assertFalse(os.path.exists(os.path.join(self.coord, "children", "a", "STOPPED")))
+        self.real_relaunch()
+        for mode in ("auto", "acceptEdits"):  # dans la même session, ou dans une copie
+            self.children(a=("stopped", None, "STOPPED"))
+            self.put("coord/children/a/MODE", mode + "\n")
+            self.resume("a")
+            self.assertFalse(self.marked("a"), mode)
+            self.children(a=("stopped", None, "STOPPED"))
+            self.put("coord/children/a/MODE", mode + "\n")
+            self.meanwhile("mark('a', 'STOPPED')")  # tu l'arrêtes de nouveau pendant l'envoi
+            self.resume("a")
+            self.assertTrue(self.marked("a"), mode)
+            self.put("bin/refuse", "")  # rien n'est parti : ton arrêt tient toujours
+            self.children(a=("stopped", None, "STOPPED"))
+            self.put("coord/children/a/MODE", mode + "\n")
+            self.resume("a")
+            self.assertTrue(self.marked("a"), mode)
+            self.assertFalse(self.marked("a", "STOPPED.old"), mode)
+            os.remove(os.path.join(self.bin, "refuse"))
 
     def test_a_mode_change_relaunches_everyone_but_yours(self):
         self.put("projet/coord/relaunch-child.sh", '#!/bin/bash\ncat >> \'%s/stdin.log\'\nprintf "copie %%s\\n" "$*" >> \'%s/calls.log\'\n'
                  % (self.bin, self.bin), 0o755)
         self.children(a=("blocked", "idle"), b=("stopped", None), c=("failed", None), d=("stopped", None, "STOPPED"),
-                      e=("stopped", None, "WAIT"), f=("stopped", None))
+                      e=("stopped", None, "WAIT"), f=("stopped", None), g=("failed", None, "STOPPED"))
         for log in ("calls.log", "stdin.log"):
             self.put("bin/" + log, "")
         r = subprocess.run(["bash", "coord/set-mode.sh", "acceptEdits"], cwd=self.root, env=self.env, capture_output=True, text=True)
@@ -181,8 +266,22 @@ class Project(unittest.TestCase):
             self.assertEqual(f.read().split("\n")[:-1], ["copie " + n for n in "abcf"])
         with open(os.path.join(self.bin, "stdin.log"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "")
-        for name in "de":
+        for name in "deg":
             self.assertIn("- %s: stopped, it will take mode acceptEdits when resumed" % name, r.stdout)
+
+    def test_a_mode_change_looks_again_before_each_child(self):
+        self.real_relaunch()
+        kids = {n: ("blocked", "idle") for n in "abcd"}
+        self.children(**kids)
+        # Pendant la copie de a, tu réponds à b, tu arrêtes c, et d finit sa tâche.
+        self.meanwhile("now('b', 'working', 'busy', 4); now('c', 'stopped', None, None); mark('c', 'STOPPED'); now('d', 'done', 'idle', 5)")
+        did, out = self.set_mode()
+        self.assertEqual(did, ["stop id-a", "--resume sid-a", "stop id-d"])
+        self.assertIn("- b: working, it keeps its mode", out)
+        self.assertIn("- c: stopped, it will take mode acceptEdits when resumed", out)
+        self.assertIn("- d: finished, asleep", out)
+        self.assertTrue(self.marked("c"))
+        self.assertIn("1 child(ren) relaunched", out)
 
     def test_changed_mode_goes_through_a_copy(self):
         self.children(a=("stopped", None))
@@ -198,20 +297,30 @@ class Project(unittest.TestCase):
         self.assertIn("To resume with a message: a", r.stdout)
 
     def test_the_coordinator_knows_the_stop_is_yours(self):
-        def one_pass():
-            r = subprocess.run(["python3", "coord/overview.py", self.root], cwd=self.root, env=self.env, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
         self.children(a=("working", "busy"), b=("working", "busy"))
-        one_pass()
+        self.one_pass()
         self.children(a=("stopped", None, "STOPPED"), b=("stopped", None))
-        one_pass()
-        with open(os.path.join(self.coord, "events.log"), encoding="utf-8") as f:
-            told = {e["child"]: e["detail"] for e in map(json.loads, f) if e["event"] == "stopped"}
-        self.assertEqual(told, {"a": "stopped from the front: not to be resumed unless asked", "b": ""})
+        self.one_pass()
+        self.assertEqual({c: d for c, ev, d in self.events() if ev == "stopped"},
+                         {"a": "stopped from the front: not to be resumed unless asked", "b": ""})
+
+    def test_your_stop_wins_over_the_pr_it_was_waiting_for(self):
+        for mark, group, events in (((), "Attend une autre PR", {"waiting", "waits_merged"}), (("STOPPED",), "Arrêté", {"stopped", "waits_merged"})):
+            shutil.rmtree(self.coord)
+            os.makedirs(os.path.join(self.coord, "children"))
+            for pr, kid in (("OPEN", ("working", "busy", "WAIT")), ("OPEN", ("stopped", None, "WAIT", *mark)), ("MERGED", ("stopped", None, "WAIT", *mark))):
+                self.put("bin/gh", "#!/bin/bash\necho '%s'\n" % json.dumps({"state": pr, "number": 1}), 0o755)
+                self.children(a=kid)
+                seen = self.one_pass()["a"]
+            self.assertEqual(seen["group"], group)
+            told = {ev: d for _c, ev, d in self.events()}
+            self.assertEqual(set(told), events)
+            self.assertEqual("stopped from the front" in told["waits_merged"], bool(mark))
+            self.assertEqual("can resume" in told["waits_merged"], not mark)
 
     def test_the_mark_falls_once_the_child_is_back(self):
         mark = os.path.join(self.coord, "children", "a", "STOPPED")
-        for state, status, age, kept in (("stopped", None, 600, True), ("working", "busy", 5, True), ("working", "busy", 600, False)):
+        for state, status, age, kept in (("stopped", None, 600, True), ("failed", None, 600, True), ("working", "busy", 5, True), ("working", "busy", 600, False)):
             self.children(a=(state, status, "STOPPED"))
             os.utime(mark, (time.time() - age,) * 2)
             r = subprocess.run(["python3", "coord/overview.py", self.root], cwd=self.root, env=self.env, capture_output=True, text=True)
@@ -363,11 +472,54 @@ class Front(unittest.TestCase):
     def test_your_own_stop_leaves_a_mark(self):
         mark = os.path.join(self.coord, "children", "a", "STOPPED")
         self.kid("a", "stopped")  # plus de processus : rien à arrêter
+        F.resume_child(self.root, self.coord, "a")
         self.assertFalse(F.stop_by_hand(self.root, self.coord, "a")[0])
-        self.assertFalse(os.path.exists(mark))
+        self.assertTrue(os.path.exists(mark))  # tu ne veux pas qu'il reparte : une page en retard, un second appui
+        self.assertEqual(self.queued(), {})
+        F.clear_stopped(self.coord, "a")
         self.kid("a", "working", 1, "busy")
+        with mock.patch.object(F, "claude", lambda args, **k: (1, "refus")):
+            self.assertFalse(F.stop_by_hand(self.root, self.coord, "a")[0])
+            self.assertFalse(os.path.exists(mark))  # l'arrêt a raté, il travaille encore
         self.assertTrue(F.stop_by_hand(self.root, self.coord, "a")[0])
         self.assertTrue(os.path.exists(mark))
+
+    def test_stopping_a_paused_child_cancels_its_resume(self):
+        self.kid("a", "working", 1, "busy")
+        kid = os.path.join(self.coord, "children", "a")
+        open(os.path.join(kid, "PAUSED"), "w").close()
+        self.assertTrue(F.resume_paused(self.root, self.coord, "a")[0])
+        self.assertEqual(self.queued(), {"a": [F._(F.RESUME_TEXT)]})
+        self.deliver(self.session["a"])
+        self.assertEqual(len(self.queued()["a"]), 1)  # il attend la fin de son tour
+        F.stop_by_hand(self.root, self.coord, "a")
+        self.assertEqual((self.queued(), sorted(os.listdir(kid))), ({}, ["PAUSED", "STOPPED"]))
+
+    def test_a_stop_during_the_delivery_stays(self):
+        mark = os.path.join(self.coord, "children", "a", "STOPPED")
+        self.kid("a", "done", 1, "idle")
+        F.box_add(self.coord, "a", "bonjour")
+
+        def deliver(root, s, text):
+            text()
+            F.stop_by_hand(self.root, self.coord, "a")
+            os.utime(mark, (time.time() + 1,) * 2)
+            return True, ""
+        with mock.patch.object(F, "deliver", deliver):
+            F.deliver_batch(self.coord, self.root, "a", self.session["a"])
+        self.assertTrue(os.path.exists(mark))
+
+    def test_a_second_crash_is_waited_for_too(self):
+        now = [1000.0]
+        self.kid("a", "working")
+        with mock.patch.object(F.time, "time", lambda: now[0]):
+            seen = []
+            for at in (0, 5, 31, 7200, 7205):
+                now[0] = 1000.0 + at
+                if at == 31:  # on repasse toutes les cinq secondes
+                    F._REVIVED["sid-a"] = (1000.0, 1026.0)
+                seen.append(F.being_revived(self.session["a"]))
+        self.assertEqual(seen, [True, True, False, True, True])
 
     def test_a_child_shows_the_button_until_it_is_on_its_way(self):
         data = {"children": [{"name": "a", "group": "En attente de toi", "state": "failed"}]}

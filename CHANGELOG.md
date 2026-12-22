@@ -22,7 +22,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Changing the permission mode relaunches all the children concerned, not only the first one.
 - A message is no longer sent to a session that Claude Code is bringing back after a crash, which made a second session,
   nor marked as failed because the list of sessions could not be read once.
-- After an account switch, the children that could not be resumed are no longer counted as resumed.
+- After an account switch, the children that could not be resumed are no longer counted as resumed, and the coordinator is
+  told when there was not enough time to resume them all.
+- Pausing a project while its children are being resumed stops there: the remaining ones are not put back to work.
 - A failed child whose process is still open has the "Resume this session" button too.
 - The thread of a session that stopped on an error says so when its process is still open, instead of "Available".
 
