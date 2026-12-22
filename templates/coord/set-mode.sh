@@ -94,7 +94,7 @@ while read -r id state status _sid name; do
       HAD="$(cat "$COORD_DIR/children/$name/MODE" 2>/dev/null || echo "?")"
       if [ "$HAD" != "$CHILD" ] && [ "$status" != "-" ]; then
         : > "$COORD_DIR/children/$name/DONE"
-        claude stop "$id" >/dev/null 2>&1 || true
+        claude stop "$id" </dev/null >/dev/null 2>&1 || true
         t "- %s: finished, asleep; it will take mode %s when it wakes up" "$name" "$CHILD"
       fi ;;
     working|blocked|stopped|failed)
@@ -102,11 +102,17 @@ while read -r id state status _sid name; do
       if [ "$HAD" = "$CHILD" ]; then continue; fi
       if [ -e "$COORD_DIR/children/$name/DONE" ] && [ "$state" != "working" ] && [ "$state" != "blocked" ]; then continue; fi
       if [ -e "$COORD_DIR/PAUSED" ] && [ "$state" != "working" ] && [ "$state" != "blocked" ]; then continue; fi
+      if [ "$state" = "stopped" ] && { [ -e "$COORD_DIR/children/$name/STOPPED" ] || [ -s "$COORD_DIR/children/$name/WAIT" ]; }; then
+        # Arrêté par toi depuis le front, ou en attente d'une autre PR : il ne repart pas pour un changement de mode.
+        t "- %s: stopped, it will take mode %s when resumed" "$name" "$CHILD"
+        continue
+      fi
       if [ "$state" = "working" ] && [ "$ALSO_WORKING" = "0" ]; then
         t "- %s: working, it keeps its mode (%s) until the end of its task" "$name" "$HAD"
         continue
       fi
-      if PERMISSION_MODE="$CHILD" coord/relaunch-child.sh "$name" >/dev/null 2>&1; then
+      # </dev/null : la liste des enfants est lue sur l'entrée de la boucle, claude l'avalerait.
+      if PERMISSION_MODE="$CHILD" coord/relaunch-child.sh "$name" </dev/null >/dev/null 2>&1; then
         t "- %s: relaunched in mode %s" "$name" "$CHILD"
         N=$((N + 1))
       else

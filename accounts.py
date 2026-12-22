@@ -250,15 +250,18 @@ def resume_projects(state, step, label):
     for p in projects():
         rc, out, err = run(["bash", os.path.join(p["root"], "coord", "resume-child.sh"), "--all"],
                            timeout=300, cwd=p["root"])
-        relaunched = len(re.findall(r"^(?:relance de |resuming )", out, flags=re.M))  # i18n-ok : sortie lue de resume-child.sh, en français ou en anglais
         if "en pause" in err or "paused" in err:  # i18n-ok : sortie lue de resume-child.sh, en français ou en anglais
             state["paused"].append(p["name"])
             step(_("%s: paused, nothing is resumed") % p["name"])
             continue
+        failed = len(re.findall(r"^\s*(?:relaunch of .+ failed|échec de la relance de )", err, flags=re.M))  # i18n-ok : sortie lue de resume-child.sh, en français ou en anglais
+        relaunched = max(0, len(re.findall(r"^(?:relance de |resuming )", out, flags=re.M)) - failed)  # i18n-ok : sortie lue de resume-child.sh, en français ou en anglais
         said = ("%d %s" % (relaunched, i18n.form(relaunched, "stopped child resumed", "stopped children resumed"))
                 if relaunched else _("no child to resume"))
         if relaunched:
             state["relaunched"][p["name"]] = relaunched
+        if failed:
+            said += ", " + (_("1 could not be resumed") if failed == 1 else _("%d could not be resumed") % failed)
         event(p["coord"], _("account %s; %s") % (label, said))
         step("%s : %s" % (p["name"], said))
 

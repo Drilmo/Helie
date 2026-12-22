@@ -71,6 +71,7 @@ if OUT="$(claude --resume "$SID" --bg \
     ${EXTRA[@]+"${EXTRA[@]}"} \
     "$MSG" 2>&1)"; then
   printf '%s\n' "$MODE" > "$DIR/MODE"
+  rm -f "$DIR/STOPPED"  # il repart : ce n'est plus toi qui le tiens arrêté
   printf '%s\n' "$OUT" | grep -E 'backgrounded|note:' || true
   t "relaunching %s in mode %s" "$NAME" "$MODE"
 else

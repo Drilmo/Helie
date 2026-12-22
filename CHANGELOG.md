@@ -12,12 +12,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A coordinator whose session stopped on an error (an API error, repeated crashes) now shows in what is waiting for you,
   in the count, in the notifications and on the project page. "Resume this session" and `coord/start-coordinator.sh` send
   it a message that puts it back to work: before, they only reopened the session, which then did nothing.
-- A child that stopped or failed before finishing really gets back to work when you resume it, one by one or all together,
-  and after an account switch or the end of a usage limit. Its session was only reopened: it showed as working, did
-  nothing, and nothing warned you. `coord/resume-child.sh` now sends it the message itself.
-- A child you stopped yourself from the front is no longer resumed by an account switch or by
-  `coord/resume-child.sh --all`, only when you ask for it. The same goes for a stopped child waiting for another pull
-  request: the coordinator resumes it once that one is merged.
+- A child that stopped or failed before finishing really gets back to work when you resume it from its page, and after an
+  account switch or the end of a usage limit. The button that resumes all the stopped children does the same for them.
+  Their sessions were only reopened: they showed as working, did nothing, and nothing warned you.
+  `coord/resume-child.sh` now sends the message itself.
+- A child you stopped yourself from the front stays stopped until you ask for it: an account switch, a change of
+  permission mode and the coordinator leave it alone. A stopped child waiting for another pull request is only resumed
+  once that one is merged.
+- Changing the permission mode relaunches all the children concerned, not only the first one.
+- A message is no longer sent to a session that Claude Code is bringing back after a crash, which made a second session,
+  nor marked as failed because the list of sessions could not be read once.
+- After an account switch, the children that could not be resumed are no longer counted as resumed.
 - A failed child whose process is still open has the "Resume this session" button too.
 - The thread of a session that stopped on an error says so when its process is still open, instead of "Available".
 

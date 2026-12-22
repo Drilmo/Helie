@@ -39,22 +39,32 @@ case "$WHO" in
 esac
 RESUME_TEXT="$(t "The pause is lifted: pick your task back up where you left off.")"
 # Le même mot pour mot que dans front.py (TASK_TEXT).
-TASK_TEXT="$(t "Your session had stopped before the end of your task: pick it back up where you left off. If a workflow was interrupted, relaunch it by its name, with the same input and the id of the interrupted run: the steps already done are not redone. If your task was already finished, do nothing.")"
+TASK_TEXT="$(t "Your session had stopped before the end: pick your task back up where you left off. If a workflow was interrupted, resume it the way your instructions say for an interruption: the steps already done are not redone. If your task was already finished, do nothing.")"
 
 # Rouvrir une session arrêtée ou en échec (claude respawn) ne la remet pas au travail, et efface l'échec : il lui faut un
 # message. Jamais à une session « working » sans processus : Claude Code est peut-être en train de la relancer, et le
 # message en ferait naître une seconde. </dev/null : la liste des enfants est lue sur l'entrée de la boucle.
-back_to_work() {  # <id> <activité> <id de conversation>
+back_to_work() {  # <id> <activité> <id de conversation> <nom>
   if [ "$2" != "-" ]; then
+    # Encore ouverte : tant que son processus n'est pas fini, le message partirait dans une copie. Huit secondes au plus.
     claude stop "$1" </dev/null >/dev/null 2>&1 || true
-    sleep 2
+    local n=0 live=""
+    while [ "$n" -lt 8 ]; do
+      n=$((n + 1))
+      sleep 1
+      read -r _ _ live _ < <(list_children "$4") || true
+      if [ "$live" = "-" ]; then break; fi
+    done
   fi
-  claude --resume "$3" --bg "$TASK_TEXT" </dev/null >/dev/null 2>&1
+  local out
+  out="$(claude --resume "$3" --bg "$TASK_TEXT" </dev/null 2>&1)" || return 1
+  case "$out" in *"started a copy"*) return 1 ;; esac
+  rm -f "$COORD_DIR/children/$4/STOPPED"
 }
 
-list_children() {
+list_children() {  # [nom]
   # shellcheck disable=SC2086
-  claude agents --json --all 2>/dev/null | python3 coord/child-sessions.py "$COORD_DIR" "$ROOT" $ONLY
+  claude agents --json --all 2>/dev/null </dev/null | python3 coord/child-sessions.py "$COORD_DIR" "$ROOT" ${1:-$ONLY}
 }
 
 if [ "$PAUSED_MODE" = "1" ]; then
@@ -70,6 +80,7 @@ fi
 
 FOUND=0
 RESPAWNED=0
+SENT=" "  # ceux à qui le message qui les remet au travail vient de partir
 TO_MESSAGE=""
 DIRECT=""
 BUSY=""
@@ -126,20 +137,31 @@ while read -r id state status sid name; do
       if [ -z "$ONLY" ] && [ "$state" = "stopped" ] && { [ -e "$KID/STOPPED" ] || [ -s "$KID/WAIT" ]; }; then WAKE=0; fi ;;
     *) if [ -n "$ONLY" ] && [ "$status" = "-" ]; then WAKE=1; fi ;;
   esac
+  if [ "$WAKE" = "1" ] && [ -z "$ONLY" ]; then
+    # La liste date du début de la boucle : entre-temps, le front ou toi l'avez peut-être relancé. Un message de plus en
+    # ferait naître une copie.
+    now=""
+    read -r id now status sid _ < <(list_children "$name") || true
+    case "$now" in
+      stopped|failed) state="$now" ;;
+      "") t "  relaunch of %s failed" "$name" >&2; continue ;;
+      *) continue ;;
+    esac
+  fi
   if [ "$WAKE" = "1" ]; then
     t "resuming %s (%s)" "$name" "$id"
     if [ "$HAD" != "$WANT" ]; then
       # Le mode du projet a changé depuis son lancement : un simple redémarrage garderait l'ancien.
-      if [ "$state" = "done" ]; then
+      if [ "$state" = "done" ] || [ -e "$KID/PAUSED" ]; then  # réveillé par son nom, il n'est pas relancé pour autant
         MSG="$(t "Your session has just been relaunched in another permission mode. Do nothing for now: wait for the coordinator's message.")"
         if coord/relaunch-child.sh "$name" "$MSG" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
       else
-        if coord/relaunch-child.sh "$name" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+        if coord/relaunch-child.sh "$name" </dev/null >/dev/null 2>&1; then RESPAWNED=1; SENT="$SENT$name "; else t "  relaunch of %s failed" "$name" >&2; fi
       fi
     elif [ "$sid" != "-" ] && [ ! -e "$KID/PAUSED" ] &&
         { [ "$state" = "failed" ] || { [ "$state" = "stopped" ] && [ ! -e "$KID/DONE" ]; }; }; then
       # En pause, un enfant réveillé par son nom n'est pas relancé pour autant : sa session est seulement rouverte.
-      if back_to_work "$id" "$status" "$sid"; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
+      if back_to_work "$id" "$status" "$sid" "$name"; then RESPAWNED=1; SENT="$SENT$name "; else t "  relaunch of %s failed" "$name" >&2; fi
     elif claude respawn "$id" </dev/null >/dev/null 2>&1; then RESPAWNED=1; else t "  relaunch of %s failed" "$name" >&2; fi
   fi
 done < <(list_children)
@@ -161,6 +183,11 @@ while read -r id state status _sid name; do
     fi
     continue
   fi
+  case "$state/$status" in working/busy) ;; working/*)
+    # Il vient de repartir : la liste peut le dire encore au repos. Un second message lui ferait refaire son travail.
+    case "$SENT" in *" $name "*) t "- %s: the message that puts it back to work has gone out, nothing to send it" "$name"; continue ;; esac
+    if [ -e "$COORD_DIR/children/$name/DONE" ]; then t "- %s: finished, reachable by message" "$name"; continue; fi ;;
+  esac
   case "$state/$status" in
     done/-)       t "- %s: finished, asleep (to write to it: coord/resume-child.sh %s)" "$name" "$name" ;;
     done/*)       t "- %s: finished, reachable by message" "$name" ;;

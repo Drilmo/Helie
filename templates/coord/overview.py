@@ -1407,6 +1407,8 @@ def main():
                                                      "--paused, then the resume message)")))
             elif child["paused"] and sig["state"] in ("done", "stopped"):  # arrêté pour la pause : rien à faire
                 events.append((name, "paused", _("interrupted by the project pause: to relaunch when the pause is lifted")))
+            elif sig["state"] == "stopped" and os.path.exists(by_hand):
+                events.append((name, "stopped", _("stopped from the front: not to be resumed unless asked")))
             else:
                 events.append((name, sig["state"], child.get("waitingFor") or ""))
         if sig["waits"] == "merged" and before.get("waits") != "merged":
