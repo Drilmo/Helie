@@ -37,9 +37,35 @@ cmd_of() {
   if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
   else LC_ALL=en_US.UTF-8 ps -ww -o command= -p "$1" 2>/dev/null; fi
 }
+# Les boucles de ce dossier, trouvées par leur commande : watch.pid n'en connaît qu'une, qui peut être morte, ou celle d'un
+# autre dossier dans une copie. Celles des versions précédentes se dédoublaient le temps de refaire la carte du code :
+# « all » donne aussi ces doubles, à arrêter avec elles ; restés seuls, ils passeraient pour un superviseur en marche.
+own_loops() {
+  LC_ALL=en_US.UTF-8 ps -axww -o pid= -o ppid= -o command= 2>/dev/null | ALL="${1:-}" LOOP=" $ROOT/coord/watch.sh run" awk '
+    BEGIN { t = ENVIRON["LOOP"]; n = length(t) }
+    length($0) > n && substr($0, length($0) - n + 1) == t { parent[$1] = $2 }
+    END { for (p in parent) if (ENVIRON["ALL"] != "" || !(parent[p] in parent)) print p }' || true
+}
+# Copie d'un projet installé, pas encore réinstallée ici : elle se sert encore de la coordination de l'original.
+COPY=""
+OWNER="$(cat "$COORD_DIR/PROJECT_ROOT" 2>/dev/null || true)"
+if [ -n "$OWNER" ] && ! [ "$OWNER" -ef "$ROOT" ] && grep -q -x -F "COORD_DIR='$COORD_DIR'" "$OWNER/coord/config.env" 2>/dev/null; then
+  COPY=1
+fi
+
 # Un fichier pid périmé peut désigner un autre programme : sa commande doit être « coord/watch.sh run », et de ce
 # projet quand le chemin est absolu (il peut contenir des espaces). Commande illisible : on s'en tient à kill -0.
+LOOP_PID=""  # la boucle que « running » a trouvée
 running() {
+  local pid
+  if noted; then LOOP_PID="$(cat "$PIDFILE")"; return 0; fi
+  # Pas celle que note watch.pid : en reste-t-il une autre, dont une seconde avait pris la place ?
+  pid="$(own_loops | sed -n '1p')"
+  [ -n "$pid" ] || return 1
+  LOOP_PID="$pid"
+  if [ -z "$COPY" ]; then printf '%s\n' "$pid" > "$PIDFILE"; fi
+}
+noted() {
   local pid cmd dir
   [ -f "$PIDFILE" ] || return 1
   pid="$(cat "$PIDFILE")"
@@ -61,7 +87,7 @@ agent_loaded() {
 # L'inscription existante lance-t-elle bien CE projet ? On ne touche jamais à celle d'un autre.
 agent_ours() {
   if svc_ok; then svc_ours "$UNIT" "$ROOT/coord/watch.sh"; return; fi
-  [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"
+  [ -f "$PLIST" ] && grep -q -F "$(printf '%s' "$ROOT" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g')/coord/watch.sh" "$PLIST"
 }
 agent_foreign() {
   if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
@@ -117,6 +143,12 @@ except OSError:
 os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 9>&- &
 }
 
+if [ -n "$COPY" ]; then  # elle n'y écrit rien ; « stop » n'arrête que ce qui est à ce dossier
+  if [ "${1:-start}" != "stop" ] && [ "${1:-start}" != "status" ]; then
+    t "This folder is a copy of another project (%s) and still uses its coordination. Run helie init here first: it gives this one its own." "$OWNER" >&2
+    exit 1
+  fi
+fi
 case "${1:-start}" in
   start|stop)
     if stuck; then
@@ -142,7 +174,7 @@ case "${1:-start}" in
       # Carte du code : au démarrage, puis toutes les 30 boucles. Elle se refait à part, sans retenir la boucle :
       # sur un gros dépôt elle prend plusieurs minutes, pendant lesquelles plus rien ne serait suivi.
       if [ $((n % 30)) -eq 0 ] && command -v graphify >/dev/null 2>&1; then
-        ( nice -n 10 coord/graph.sh update >> "$LOG" 2>&1 || true ) &
+        nice -n 10 coord/graph.sh update >> "$LOG" 2>&1 &  # sans parenthèses : pas de double de cette boucle (own_loops)
       fi
       n=$((n + 1))
       sleep "${WATCH_INTERVAL:-60}"
@@ -166,7 +198,8 @@ case "${1:-start}" in
     fi
     if running && can_autostart && ! agent_loaded; then
       # Il tourne sans inscription : on l'arrête pour le relancer inscrit.
-      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      # shellcheck disable=SC2046
+      kill "$LOOP_PID" $(own_loops all) 2>/dev/null || true
       sleep 1
     fi
     if running; then
@@ -213,6 +246,7 @@ case "${1:-start}" in
     ;;
   stop)
     WAS=0
+    LOOPS="$(own_loops all)"  # avant d'en arrêter une : ses doubles se retrouveraient seuls
     if running || { svc_ok && agent_ours && agent_loaded; }; then WAS=1; fi  # unité d'un projet déplacé : son pid ment
     if svc_ok; then svc_others "$ROOT/coord/watch.sh" "$UNIT"; fi
     if agent_ours; then
@@ -223,12 +257,17 @@ case "${1:-start}" in
         rm -f "$PLIST"
       fi
     fi
-    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
-    rm -f "$PIDFILE"
+    if noted; then
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      rm -f "$PIDFILE"
+    elif [ -z "$COPY" ]; then
+      rm -f "$PIDFILE"
+    fi
+    for pid in $LOOPS; do kill "$pid" 2>/dev/null || true; done
     if [ "$WAS" = "1" ]; then t "Supervisor stopped. It will not restart on its own."; else t "The supervisor was not running."; fi
     ;;
   status)
-    if running; then t "Supervisor running (PID %s)." "$(cat "$PIDFILE")"; else t "Supervisor stopped."; fi
+    if running; then t "Supervisor running (PID %s)." "$LOOP_PID"; else t "Supervisor stopped."; fi
     if stuck; then t "Automatic restart: unknown, systemd is not answering."
     elif agent_loaded && agent_ours; then t "Automatic restart: active."
     elif [ "$(uname)" = "Linux" ] && ! svc_ok; then t "Automatic restart: not available here (no systemd --user)."

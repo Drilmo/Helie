@@ -19,6 +19,12 @@ source coord/config.env
 # shellcheck source=/dev/null
 . "$ROOT/coord/i18n.sh" 2>/dev/null || t() { local f="$1"; shift; printf -- "$f\n" "$@"; }
 
+# Copie d'un projet installé, pas encore réinstallée ici : elle écrirait dans la coordination de l'original.
+OWNER="$(cat "$COORD_DIR/PROJECT_ROOT" 2>/dev/null || true)"
+if [ -n "$OWNER" ] && ! [ "$OWNER" -ef "$ROOT" ] && grep -q -x -F "COORD_DIR='$COORD_DIR'" "$OWNER/coord/config.env" 2>/dev/null; then
+  t "This folder is a copy of another project (%s) and still uses its coordination. Run helie init here first: it gives this one its own." "$OWNER" >&2
+  exit 1
+fi
 MODEL="${MODEL:-${COORD_MODEL:-opus}}"
 EFFORT="${EFFORT:-${COORD_EFFORT:-high}}"
 MODE="${PERMISSION_MODE:-${COORD_PERMISSION_MODE:-default}}"

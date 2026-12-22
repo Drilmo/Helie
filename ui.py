@@ -2587,7 +2587,7 @@ def sidebar(glob, now):
                 % ("" if nom is None else ' data-nom="%s"' % e(plain(nom)), e(href), e(href), sign_html, e(label), extra))
     head = [link("/", ic("accueil"), _("Home"), count(waiting, _("%s to deal with") % plural(waiting, "thing", "things"))),
             link("/statistiques", ic("stats"), _("Statistics"))]  # i18n-ok : adresse
-    rows = [link("/p/%s/" % p.get("slug", ""), sign(worst_kind(p.get("counts") or {})), p.get("slug", ""),
+    rows = [link("/p/%s/" % p.get("slug", ""), sign(worst_kind(p.get("counts") or {}, p.get("coordinator"))), p.get("slug", ""),
                  count(p.get("waiting", 0), _("%s to deal with") % plural(p.get("waiting", 0), "thing", "things")), nom=p.get("slug", ""))
             for p in sorted(glob.get("projects") or [], key=lambda p: str(p.get("slug", "")).lower())]  # un ordre qui ne bouge pas
     # La recherche de projets, dès qu'il y en a plusieurs : elle filtre la liste de la colonne à la frappe (et, sur
@@ -3057,8 +3057,14 @@ def bullet_list(lines):
 # ---------------------------------------------------------------------------
 # Accueil
 # ---------------------------------------------------------------------------
-def headline(counts):
+def headline(counts, coordinators=0):
+    """La phrase en tête de l'accueil. coordinators : combien de coordinateurs t'attendent."""
     waiting = counts.get("En attente de toi", 0)  # i18n-ok : groupe d'overview.json
+    if coordinators and waiting:
+        return _("%d sessions are waiting for your reply.") % (waiting + coordinators)
+    if coordinators:
+        return (_("1 coordinator is waiting for your reply.") if coordinators == 1
+                else _("%d coordinators are waiting for your reply.") % coordinators)
     review = counts.get("Prêt pour relecture", 0)  # i18n-ok : groupe d'overview.json
     running = counts.get("En cours", 0)  # i18n-ok : groupe d'overview.json
     if waiting:
@@ -3097,7 +3103,10 @@ def counts_sentence(counts):
     return ", ".join(parts) if parts else _("No children yet")
 
 
-def worst_kind(counts):
+def worst_kind(counts, coordinator=""):
+    """Le signe de l'état le plus pressant d'un projet. coordinator : ce que son coordinateur attend de toi, ou ""."""
+    if coordinator:
+        return "wait"
     for group, kind in GROUPS:
         if counts.get(group):
             return kind
@@ -3286,6 +3295,8 @@ def project_row(p, words):
         last = _("No tracking in this project yet")
     else:
         last = counts_sentence(counts)
+        if p.get("coordinator"):
+            last = '<span class="c-ambre">%s</span>%s' % (_("coordinator waiting on you"), ", " + last if counts else "")
         if data.get("paused"):
             tags.append(("c-ambre", _("paused")))
         if p.get("age", 0) > 180:
@@ -3299,7 +3310,7 @@ def project_row(p, words):
     chips = "".join('<span class="etiquette %s">%s</span>' % (cls, glue(text)) for cls, text in tags)
     return ('<li data-nom="%s"%s><a class="ligne va" href="/p/%s/">%s<span class="ligne-titre fort">%s</span>%s%s'
             '<span class="ligne-statut libre">%s</span>%s</a></li>'
-            % (e(name), "" if match else " hidden", e(p["slug"]), sign(worst_kind(counts)), e(p["slug"]), age,
+            % (e(name), "" if match else " hidden", e(p["slug"]), sign(worst_kind(counts, p.get("coordinator"))), e(p["slug"]), age,
                ic("droite", "va-signe"), last, '<span class="etiquettes">%s</span>' % chips if chips else "")), match
 
 
@@ -3310,13 +3321,15 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
     now = now or time.time()
     expired = next((a for a in (acc.get("accounts") or []) if a.get("active") and a.get("status") == "relogin_required"), None)
     total, waiting = {}, []
+    # Un coordinateur arrêté sur une question arrête tout son projet : il passe avant les enfants.
+    stuck = [(p["slug"], p["coordinator"]) for p in projects if p.get("coordinator")]
     for p in projects:
         for c in ((p.get("data") or {}).get("children") or []):
             total[c.get("group")] = total.get(c.get("group"), 0) + 1
             if c.get("group") == "En attente de toi":  # i18n-ok : groupe d'overview.json
                 waiting.append((p["slug"], c))
-    said = headline(total)
-    if expired and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
+    said = headline(total, len(stuck))
+    if expired and not stuck and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
         said = _("The active account must be signed in again.")
     # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule.
     out = ['<div class="etat-du-moment accueil-tete"><h1>%s</h1><p>%s</p></div>'
@@ -3330,7 +3343,12 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
                      '<span class="ligne-statut">%s</span></a></li>'
                      % (ic("attend", "c-rouge"), _("Reconnect the active account"), ic("droite", "va-signe"),  # i18n-ok : nom de dessin (sprite)
                         e(_("%s, sign-in expired") % str(expired.get("label") or ""))))
-    for slug, c in waiting[:4]:  # ce qui t'attend s'ouvre d'ici, en un toucher
+    for slug, waits in stuck[:4]:
+        first.append('<li><a class="ligne va" href="/p/%s/%s">%s<span class="ligne-titre fort">%s</span>%s'
+                     '<span class="ligne-statut">%s, %s</span></a></li>'
+                     % (e(slug), "coordinateur" if can_act else "", sign("wait"), _("Coordinator"), ic("droite", "va-signe"),  # i18n-ok : adresse, noms de dessins
+                        e(slug), _("waiting for a permission") if waits == "permission" else _("waiting for your reply")))
+    for slug, c in waiting[:max(4 - len(stuck), 0)]:  # ce qui t'attend s'ouvre d'ici, en un toucher
         active = parse_time(c.get("activeAt")) or (c.get("startedAt") / 1000.0 if c.get("startedAt") else None)
         why = _("waiting for a permission") if "permission" in str(c.get("waitingFor") or "") else _("waiting for your reply")
         href = "/p/%s/c/%s" % (e(slug), e(c.get("name") or "")) if can_act else "/p/%s/" % e(slug)
@@ -5371,13 +5389,10 @@ def project(slug, data, age, mode, coordinator, can_act, glob, now=None, standal
                                '<a class="bouton" href="/confiance?dossier=%s">%s</a>' % (e(urllib.parse.quote(extra["root"])), _("Approve"))))
         if coordinator is None and can_act:
             out.append('<ul class="panneau coordinateur">%s</ul>' % start_form(slug, token))
-        else:
-            if coordinator is None:
-                co_last, co_kind, co_age = _("Not started"), "idle", ""
-            else:
-                co_last = coordinator.get("last") or _("No messages yet")
-                co_kind = {"busy": "run", "blocked": "wait"}.get(coordinator.get("activity"), "chat")
-                co_age = nb(since(now - coordinator["activeAt"])) if coordinator.get("activeAt") else ""
+        elif coordinator is not None:  # en lecture seule, le front ne dit rien de lui
+            co_last = coordinator.get("last") or _("No messages yet")
+            co_kind = {"busy": "run", "blocked": "wait"}.get(coordinator.get("activity"), "chat")
+            co_age = nb(since(now - coordinator["activeAt"])) if coordinator.get("activeAt") else ""
             out.append('<ul class="panneau coordinateur"><li><a class="ligne va" href="/p/%s/coordinateur">%s'
                        '<span class="ligne-titre fort">%s</span><span class="ligne-age">%s</span>%s'
                        '<span class="ligne-statut">%s</span></a></li></ul>'

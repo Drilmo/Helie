@@ -73,7 +73,7 @@ class ProjectPage(unittest.TestCase):
         self.assertNotIn("pause-projet", h)
         self.assertNotIn('href="/p/Boutique/reglages"', h)
         self.assertNotIn('href="/p/Boutique/mode"', h)
-        self.assertIn("Pas encore démarré", h)
+        self.assertNotIn("panneau coordinateur", h)  # il tourne peut-être : en lecture seule, le front n'en dit rien
 
     def test_groups_are_panels_and_remember_their_fold(self):
         h = project()

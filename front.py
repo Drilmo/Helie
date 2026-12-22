@@ -90,6 +90,7 @@ import customview  # noqa: E402
 import memfile  # noqa: E402  (même dossier : la forme des fichiers de mémoire)  (même dossier : la vue personnalisée d'un projet)
 import webpush  # noqa: E402  (même dossier : les notifications du site)
 import stats  # noqa: E402  (même dossier : le calcul des statistiques)
+import naming  # noqa: E402  (même dossier : un nom et un dossier de coordination par projet)
 import codestats  # noqa: E402  (même dossier : les lignes, langages et contributeurs des dépôts)
 SLUG = re.compile(r"^[A-Za-z0-9._-]+$")
 STALE = 180  # secondes sans mise à jour avant de signaler le superviseur comme arrêté
@@ -799,17 +800,18 @@ def claude(args, cwd=None, timeout=60):
         return 127, str(exc)
 
 
-def sessions(force=False):
+def sessions(force=False, wait=True):
     """Toutes les sessions Claude Code de ce Mac (gardées 3 secondes).
 
     Une page n'attend jamais la commande qui les liste, ni même le démarrage d'un fil d'exécution : passé
     3 secondes, elle reçoit la liste déjà connue et demande une relecture au fil qui s'en occupe en permanence
     (sessions_worker). Quand les sessions travaillent, cette commande met parfois dix secondes, et sur une
     machine chargée démarrer un fil en pleine requête en a déjà fait attendre une cinq. Seules attendent la
-    commande : les actions (force), la toute première lecture, et une liste de plus d'une minute."""
+    commande : les actions (force), la toute première lecture, et une liste de plus d'une minute. wait=False : jamais,
+    pour ce que toutes les pages montrent."""
     with _SESS_LOCK:
         age = time.time() - _SESS["t"]
-        if not force and _SESS["t"] and age < 60:
+        if not force and (_SESS["t"] and age < 60 or not wait):
             if age >= 3:
                 _SESS_WANT.set()
             return _SESS["data"]
@@ -859,6 +861,9 @@ def read_sessions():
             data = []
         with _SESS_LOCK:
             _SESS["data"], _SESS["t"] = data, time.time()
+            # lost : depuis quand la commande échoue (machine chargée, délai dépassé), 0 si elle répond. La liste est alors
+            # vide, et doit le rester : sur une liste périmée, on arrêterait une session au travail pour lui écrire.
+            _SESS["lost"] = (_SESS.get("lost") or _SESS["t"]) if rc and not data else 0
         try:  # gardée sur le disque : après un redémarrage du front, la première page n'attend pas la commande
             tmp = SESSIONS_KEPT + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -872,11 +877,11 @@ def read_sessions():
             _SESS["reading"] = False
 
 
-def find_session(root, name, force=False):
+def find_session(root, name, force=False, wait=True):
     """La session la plus récente de ce nom dans ce projet, ou None."""
     real = os.path.realpath(root)
     best = None
-    for s in sessions(force):
+    for s in sessions(force, wait):
         if not isinstance(s, dict) or s.get("name") != name:
             continue
         cwd = os.path.realpath(s.get("cwd") or "")
@@ -1719,9 +1724,50 @@ def relaunch_coordinator(root):
     return True, _("Coordinator restarted with the project settings.") + signed_out(out)
 
 
-def coordinator_session(root, force=False):
+def coordinator_session(root, force=False, wait=True):
     name = project_config(root).get("COORD_NAME") or "coordinator"
-    return find_session(root, name, force) or find_session(root, "coordinator", force)
+    return find_session(root, name, force, wait) or find_session(root, "coordinator", force, wait)
+
+
+def wants_permission(s):
+    """Une session « blocked » attend une autorisation, dans une fenêtre de Claude Code ; sinon elle a fini son tour sur
+    une question, et c'est ta réponse qu'elle attend. Endormie, elle n'a plus de fenêtre ouverte."""
+    if s.get("waitingFor"):
+        return "permission" in str(s["waitingFor"])
+    return bool(s.get("pid") and s.get("status") != "idle")
+
+
+def coordinator_waits(root, live, coord, data, wait=True):
+    """(ce que le coordinateur attend de toi : "permission", "answer", ou "" s'il n'attend rien ; vrai si le front a déjà
+    reçu sa demande). live : les demandes reçues (asks_of), par session ; data : la vue d'ensemble du projet.
+    Projet en pause : seule une demande encore ouverte compte, tu as voulu le reste."""
+    s = coordinator_session(root, wait=wait)
+    if s is None:
+        return "", False
+    if s.get("sessionId") in live:
+        return "permission", True
+    if activity_of(s) != "blocked" or os.path.exists(os.path.join(coord, "PAUSED")):
+        return "", False
+    if wants_permission(s):
+        return "permission", False
+    return "" if told_by_child(coord, s, data) else "answer", False
+
+
+def told_by_child(coord, s, data):
+    """Vrai si un enfant porte déjà la question du coordinateur : il te l'a laissé (fichier TOI) pendant le tour qu'il vient
+    de finir, et cet enfant compte dans ce qui t'attend. Il n'y a alors qu'une réponse à donner."""
+    left = [c.get("name") for c in (data or {}).get("children") or []
+            if c.get("relayBack") and c.get("relayFrom") != "rappel" and c.get("group") == "En attente de toi"]  # i18n-ok : identifiants
+    reader = thread_reader(conversation_path(s.get("sessionId")))[0] if left else None
+    if not reader or not reader.turn_at:
+        return False
+    for name in left:
+        try:
+            if os.stat(os.path.join(coord, "children", name, "TOI")).st_mtime >= reader.turn_at:
+                return True
+        except (OSError, TypeError):
+            pass
+    return False
 
 
 class Texts(dict):
@@ -5207,6 +5253,12 @@ def waiting_items():
                     _("%s stopped before finishing") % title, page + "#raison")
         if slug in roots:
             pending = [live[sid] for sid in live if sid not in known]
+            waits, asked = coordinator_waits(roots[slug], live, coord, data)
+            if waits and not asked:  # une autorisation demandée ailleurs que par le front, ou une question à la fin de son tour
+                add("%s/coordinateur/%s" % (slug, "permission" if waits == "permission" else "attend"),  # i18n-ok : identifiant (clé de notification)
+                    _("%s: permission to give") % slug if waits == "permission" else _("%s: an answer is waiting") % slug,
+                    _("The coordinator is waiting for your permission") if waits == "permission"
+                    else _("The coordinator is waiting for your answer"), "/p/%s/coordinateur" % slug)
             if pending:
                 what = wanted(pending[0])
                 add("%s/coordinateur/autorisation" % slug, _("%s: permission to give") % slug,
@@ -5400,6 +5452,8 @@ def notify_worker():
             if not notify_state()["on"]:
                 continue
             items = waiting_items()
+            if time.time() - (_SESS.get("lost") or 0) < 600:
+                continue  # sessions illisibles pour l'instant : ce qui attend semblerait parti, puis revenu, et serait redit
             seen = set(read_json(NOTIFIED) or [])
             fresh = [i for i in items if i["key"] not in seen]
             sent = set()
@@ -5900,7 +5954,7 @@ def folder_view(path):
     else:
         repos = []
     known = {root: slug for slug, root in project_roots().items()}
-    default = known.get(path) or (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path)).strip("-") or _("project"))[:40]
+    default = known.get(path) or free_project_name(path)
     recents = []
     for folder in list(reversed(sorted(trust)))[:40]:
         if len(recents) >= 8 or time.time() > deadline + 0.8:
@@ -5941,14 +5995,20 @@ def is_root():
     return os.geteuid() == 0
 
 
+COORD_BASE = os.path.expanduser("~/.claude-coord")  # là où l'installeur range la coordination de chaque projet
+
+
+def free_project_name(path):
+    """Le nom à proposer pour un nouveau projet : celui de son dossier, suivi de -2, -3… s'il est déjà pris."""
+    name = (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path)).strip("-") or _("project"))[:36]
+    return naming.free_name(name, path, COORD_BASE, naming.known(FRONT, COORD_BASE))
+
+
 def install_project(path, name, tests, settings):
     """Installe (ou met à jour) un projet dans ce dossier. Renvoie (réussi, lignes à montrer)."""
     if not os.path.isfile(INSTALLER):
         return False, [_("The installation script was not found on this computer: run install-coordinator.sh once by hand.")]
-    for slug, root in project_roots().items():
-        if slug == name and root != path:
-            return False, [_("The name %s already belongs to another project (%s). Pick another one.") % (name, short_path(root))]
-    env = {"PROJECT_NAME": name, "KB_BIN": os.path.join(BIN, "kb"), "HELIE_DATA": FRONT,
+    env = {"KB_BIN": os.path.join(BIN, "kb"), "HELIE_DATA": FRONT,
            "COORD_MODEL": settings["coord_model"], "COORD_EFFORT": settings["coord_effort"],
            "CHILD_MODEL": settings["child_model"], "CHILD_EFFORT": settings["child_effort"],
            "ULTRACODE": "on" if settings["ultracode"] else "off", "MAX_CHILDREN": str(settings["max_children"]),
@@ -5959,6 +6019,13 @@ def install_project(path, name, tests, settings):
     if is_root() and "bypassPermissions" in (os.environ.get("PERMISSION_MODE"), project_mode(path)):
         return False, [_(ui.ROOT_NO_BYPASS),  # i18n-ok : ROOT_NO_BYPASS vient de N_()
                        _("Set CHILD_PERMISSION_MODE and COORD_PERMISSION_MODE to auto in coord/config.env, then install again.")]
+    # Déjà installé, il garde son nom, que l'installeur relit ; sauf s'il se sert de la coordination d'un autre (une copie).
+    before, others = naming.config(path).get("COORD_DIR"), naming.known(FRONT, COORD_BASE)
+    if not before or naming.sharing(path, before, others):
+        other = naming.holder(name, path, COORD_BASE, others)
+        if other:
+            return False, [_("The name %s already belongs to another project (%s). Pick another one.") % (name, short_path(other[2]))]
+        env["PROJECT_NAME"] = name
     if tests:
         env["ALLOW_CMDS"] = tests
     rc, out = run_script(["bash", INSTALLER, "--user"], path, env)
@@ -6016,12 +6083,14 @@ def global_info():
         here = sum(1 for c in kids if c.get("group") == "En attente de toi")  # i18n-ok : identifiant (groupe d'overview.json)
         # Une demande du coordinateur, ou d'une session que le suivi n'a pas encore vue, t'attend aussi.
         known = {c.get("sessionId") for c in kids}
-        here += sum(1 for sid in live if sid not in known) if slug in roots else 0
+        asking = sum(1 for sid in live if sid not in known) if slug in roots else 0
+        waits, asked = coordinator_waits(roots[slug], live, coord, data, wait=False) if slug in roots else ("", False)
+        here += asking + (1 if waits and not asked else 0)
         waiting += here
         counts = {}
         for c in kids:
             counts[c.get("group")] = counts.get(c.get("group"), 0) + 1
-        rows_p.append({"slug": slug, "counts": counts, "waiting": here})
+        rows_p.append({"slug": slug, "counts": counts, "waiting": here, "coordinator": waits})
     active = next((a for a in rows if a.get("active")), None)
     if active and active.get("status") == "relogin_required":
         waiting += 1  # un compte actif à reconnecter t'attend autant qu'un enfant
@@ -6475,8 +6544,7 @@ def chat_view(slug, root, coord, who, show_all=False):
     items = items + en_route
     pending = (_("1 message waiting to be sent.") if waiting == 1 else _("%d messages waiting to be sent.") % waiting) if waiting else ""
     status, status_kind = (_("It is waiting for your permission, below.") if asks else STATUS_TEXT[act]), None  # STATUS_TEXT traduit à la lecture
-    if (act == "blocked" and not asks and (s or {}).get("status") == "idle"
-            and "permission" not in str((s or {}).get("waitingFor") or "")):
+    if act == "blocked" and not asks and not wants_permission(s or {}):
         status = _("It is waiting for your answer.")  # il a fini son tour sur une question : ce n'est pas une demande d'autorisation
     if (not asks and who != "coordinateur" and act in ("blocked", "idle", "asleep")
             and child.get("group") == "Attend une autre PR"):  # c'est la fusion d'une autre PR qu'il attend, pas toi  # i18n-ok : identifiant (groupe d'overview.json)
@@ -6795,10 +6863,11 @@ def index_page(can_act=False, query=""):
     rows = []
     for slug, coord in projects():
         data, age = overview_of(coord)
-        data, _live = with_asks(slug, data)
+        data, live = with_asks(slug, data)
         data = with_live(slug, coord, data)
         active = last_activity(roots.get(slug), data)
         rows.append({"slug": slug, "data": data, "age": age, "quiet": (time.time() - active) if active else None,
+                     "coordinator": coordinator_waits(roots[slug], live, coord, data)[0] if slug in roots else "",
                      "mode": project_mode(roots[slug]) if slug in roots else ""})
     # Le projet qui a bougé le plus récemment d'abord ; ceux dont on ne connaît aucune activité à la fin, par nom.
     rows.sort(key=lambda r: (r["quiet"] is None, r["quiet"] or 0, r["slug"].lower()))

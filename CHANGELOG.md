@@ -22,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - Pages and messages say "this computer" instead of "this Mac", except for what only macOS does.
+- `helie init` in a folder named like a project whose folder is gone asks whether it is the same project, moved, or
+  another one, instead of taking over its coordination.
 
 ### Security
 
@@ -31,6 +33,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Two projects whose folders have the same name no longer share their plan, memory and supervisor: the second one is
+  called `<name>-2`. On macOS, names that differ only in upper and lower case are the same name. Projects that already
+  share a coordination folder: `helie refresh` names them, and `helie init` in the one that should get its own separates
+  them; nothing is moved or deleted.
+- A copy of an installed project no longer writes into the coordination of the original: `helie init` gives it its own.
+  A project moved to another folder keeps its coordination, and its settings follow, also when your home folder was
+  renamed.
+- A coordinator that waits for your answer or your permission shows on the home page, in the count of things to deal
+  with, and in the notifications.
+- `helie refresh` no longer leaves `.new` files next to settings that only differ by what you added: test commands
+  (`ALLOW_CMDS`), connectors, rules. It removes those of a previous version that have nothing left to bring.
+  `ALLOW_CMDS` given again to an installed project is applied.
+- `helie init` keeps `AUTO_CLEAN`, `AUTOSTART` and `FRONT` as they are in `coord/config.env`, and the last line of that file
+  even when it has no line break.
+- `coord/watch.sh stop` stops every supervisor loop of its project, also one that a second loop had hidden.
 - The loop that publishes the front on Tailscale ends with its front: it can no longer publish a stopped front.
 - The front says in one line that its port is taken.
 - `helie refresh` forbids the front's port to your sessions however `FRONT_PORT` is written in `config.env` (without

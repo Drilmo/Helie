@@ -117,6 +117,15 @@ class Projects(unittest.TestCase):
         self.assertIn('<span class="ligne-statut libre">7 PR fusionnées aujourd&#x27;hui, contre 11 hier à la même heure</span>', h)
         self.assertNotIn("Statistiques", home(projects=[]))
 
+    def test_waiting_coordinators_come_first(self):
+        self.assertIn("2&nbsp;sessions attendent ta réponse.", home(projects=[dict(PROJECTS[0], coordinator="answer"), PROJECTS[1]]))
+        many = [dict(PROJECTS[0], slug="p%d" % n, coordinator="answer") for n in range(3)]
+        h = home(projects=many)
+        rows = re.search(r'<ul class="panneau urgent">(.*?)</ul>', h).group(1)
+        self.assertEqual(re.findall(r'<a [^>]*href="([^"]+)"', rows), ["/p/p0/coordinateur", "/p/p1/coordinateur", "/p/p2/coordinateur", "/p/p0/c/a"])
+        self.assertIn('href="/p/p0/"', home(projects=many, can_act=False))  # le fil du coordinateur n'est montré qu'à toi
+        self.assertNotIn("/coordinateur", home(projects=many, can_act=False))
+
     def test_escaped(self):
         bad = [{"slug": "<b>x</b>", "mode": "<i>m</i>", "age": 0, "quiet": 5,
                 "data": {"children": [child("<s>", "En attente de toi", "<script>t</script>")]}}]

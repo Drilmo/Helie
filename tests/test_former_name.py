@@ -168,15 +168,13 @@ class Installer(unittest.TestCase):
         self.assertEqual(list(json.loads(out)["mcpServers"]), ["helie", "gmail"])
 
     def test_settings_merge_adds_the_new_name(self):
-        code = self.block('TOOL_ALLOW_LIST="${2:-}" python3 - "$1" "$1.new" "$said" <<\'__PY__\'')
         tmp = tempfile.mkdtemp(prefix="helie-ancien-r-")
         cur, new = os.path.join(tmp, "cur.json"), os.path.join(tmp, "new.json")
         with open(cur, "w", encoding="utf-8") as f:
             json.dump({"allowedMcpServers": [{"serverName": "orbite"}, {"serverName": "gmail"}]}, f)
         with open(new, "w", encoding="utf-8") as f:
             json.dump({"allowedMcpServers": [{"serverName": "helie"}]}, f)
-        said = os.path.join(tmp, "said.txt")
-        subprocess.run([sys.executable, "-c", code, cur, new, said], capture_output=True, text=True,
+        subprocess.run([sys.executable, os.path.join(ROOT, "session_settings.py"), "merge", cur, new], capture_output=True, text=True,
                        env=_clean_env(FRONT_DENY_LIST="", TOOL_ALLOW_LIST=""))
         with open(cur, encoding="utf-8") as f:
             names = [e["serverName"] for e in json.load(f)["allowedMcpServers"]]
@@ -185,8 +183,8 @@ class Installer(unittest.TestCase):
     def put_script(self):
         with open(os.path.join(ROOT, "install-coordinator.sh"), encoding="utf-8") as f:
             text = f.read()
-        funcs = text[text.index("same_settings() {"):text.index("\ntool() {")]
-        return 't() { local f="$1"; shift; printf -- "$f\\n" "$@"; }\nrender() { cat; }\n' + funcs
+        funcs = text[text.index("nothing_new() {"):text.index("\ntool() {")]
+        return "SRC='%s'\n" % ROOT + 't() { local f="$1"; shift; printf -- "$f\\n" "$@"; }\nrender() { cat; }\n' + funcs
 
     def test_put_renames_kept_instructions(self):
         tmp = tempfile.mkdtemp(prefix="helie-ancien-a-")
@@ -244,15 +242,13 @@ class Installer(unittest.TestCase):
         new = {"allowedMcpServers": [{"serverName": "helie"}], "permissions": {"allow": ["a", "mcp__helie__plan"], "deny": []}}
         kept = {"allowedMcpServers": [{"serverName": "helie"}, {"serverName": "orbite"}],
                 "permissions": {"allow": ["mcp__orbite__plan", "a", "mcp__helie__plan"], "deny": []}}
-        for current, want in ((kept, "unchanged"), (dict(kept, permissions={"allow": ["b"], "deny": []}), "differs")):
+        for current, want in ((kept, True), (dict(kept, permissions={"allow": ["b"], "deny": []}), False)):
             with open(target, "w", encoding="utf-8") as f:
                 json.dump(current, f)
             script = self.put_script() + "\nprintf '%s\\n' '" + json.dumps(new) + "' | put \"$1\"\n"
             out = subprocess.run(["bash", "-c", script, "put", target], capture_output=True, text=True, env=_clean_env()).stdout
-            self.assertIn(want, out)
-            if os.path.exists(target + ".new"):
-                os.remove(target + ".new")
-
+            self.assertEqual("unchanged" in out, want, out)
+            self.assertEqual(os.path.exists(target + ".new"), not want)
 
 
 class Pages(unittest.TestCase):

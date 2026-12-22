@@ -269,7 +269,7 @@ project page's Settings. The full list is at the top of `install-coordinator.sh`
 |---|---|
 | `<project>/coord/` | the project's commands (`start-coordinator.sh`, `front.sh`, `watch.sh`…) |
 | `<project>/.claude/` or `~/.claude/` | the sessions' agents and workflow |
-| `~/.claude-coord/<project>/` | the coordination: plan, children, memory, knowledge, log |
+| `~/.claude-coord/<project>/` | the coordination: plan, children, memory, knowledge, log. One per project: a second folder with the same name becomes `<project>-2` |
 | `~/.claude-coord/_bin/` | the shared programs: front, search, statistics…, and a copy of the installer with its files, which the front runs to add a project |
 | `~/.claude-coord/_front/` | the front's data (or the `HELIE_DATA` folder) |
 | `~/Library/LaunchAgents/com.claude-coord.*.plist` | macOS: automatic start of the front and of the supervisor, written when they first start |

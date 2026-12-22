@@ -71,8 +71,8 @@
 #                      in the form of Claude's projects; coord/memory.sh creates and checks it.
 #   HELIE_LANG=fr|en  Helie's language: pages, messages and session instructions (default: the one already
 #                      chosen, otherwise the system's). It can later be changed from the front.
-#   PROJECT_NAME=...   project name in the tracking pages (default: the folder name;
-#                      letters, digits, dot, dash and underscore)
+#   PROJECT_NAME=...   project name in the tracking pages (default: the folder name, followed by -2, -3… if another
+#                      project already has it; letters, digits, dot, dash and underscore)
 #   COORD_DIR=...      coordination folder (default: ~/.claude-coord/<project name>)
 #   KB_BIN=...         location of the search tool (default: ~/.claude-coord/_bin/kb)
 #
@@ -99,7 +99,7 @@ done
 SRC="$(CDPATH= cd -- "$(dirname -- "$helie_self")" >/dev/null && pwd -P)"
 HELIE_FILES=(
   VERSION i18n.sh service.sh i18n.py locales/fr.json kb front.py ui.py planning.py webpush.py customview.py memfile.py planmcp.py
-  accounts.py autoswitch.py stats.py codestats.py front.sh
+  accounts.py autoswitch.py stats.py codestats.py naming.py session_settings.py front.sh
   templates/agents/coordinator.md templates/agents/child-lead.md templates/agents/planner-reviewer.md
   templates/agents/editor.md templates/agents/scout.md templates/workflows/ship-task.js
   templates/coord/statusline.sh templates/coord/list-repos.sh templates/coord/session-context.py
@@ -218,11 +218,7 @@ if [ -n "${PROJECT_NAME:-}" ]; then
   case "$PROJECT_NAME" in
     *[!A-Za-z0-9._-]*) t "PROJECT_NAME: letters, digits, dot, dash and underscore only." >&2; exit 1 ;;
   esac
-  PROJECT="$PROJECT_NAME"
-else
-  PROJECT="$(basename "$ROOT")"
 fi
-COORD_DIR="${COORD_DIR:-$HOME/.claude-coord/$PROJECT}"
 KB_BIN="${KB_BIN:-$HOME/.claude-coord/_bin/kb}"
 # Le front de suivi est commun à tous les projets : il vit à côté de l'outil de recherche.
 FRONT_BIN_DIR="$(dirname "$KB_BIN")"
@@ -230,6 +226,41 @@ FRONT_BIN_DIR="$(dirname "$KB_BIN")"
 # ~/.claude-coord/_front, ou le dossier donné par HELIE_DATA.
 FRONT_DIR="${HELIE_DATA:-$HOME/.claude-coord/_front}"
 FRONT_SH="$FRONT_BIN_DIR/front.sh"
+# Le nom et le dossier de coordination de ce projet, jamais ceux d'un autre (naming.py).
+NAMED="$(python3 "$SRC/naming.py" --base "$HOME/.claude-coord" --front "$FRONT_DIR" --name="${PROJECT_NAME:-}" --coord="${COORD_DIR:-}" "$ROOT")"
+{ IFS= read -r NAMING; IFS= read -r PROJECT; IFS= read -r COORD_DIR; IFS= read -r OTHER_NAME; IFS= read -r OTHER_COORD; IFS= read -r OTHER_ROOT; IFS= read -r FORMER; } <<__NAMED__
+$NAMED
+__NAMED__
+case "$NAMING" in
+  gone)
+    t "The name %s belongs to a project whose folder is no longer there: %s" "$OTHER_NAME" "$OTHER_ROOT" >&2
+    t "If this is the same project, moved here, give it back its coordination: COORD_DIR='%s' helie init" "$OTHER_COORD" >&2
+    t "If it is another project, give it its own name: PROJECT_NAME='%s' helie init" "$PROJECT" >&2
+    exit 1 ;;
+  taken)
+    if [ -n "$OTHER_ROOT" ]; then t "The name %s already belongs to another project (%s). Pick another one." "$PROJECT" "$OTHER_ROOT" >&2
+    else t "The name %s cannot be used: %s already exists and is not a coordination folder." "$PROJECT" "$COORD_DIR" >&2; fi
+    exit 1 ;;
+  held)
+    t "The coordination folder %s belongs to another project (%s)." "$COORD_DIR" "$OTHER_ROOT" >&2
+    exit 1 ;;
+  renamed)
+    if [ -n "$OTHER_ROOT" ]; then t "The name %s already belongs to another project (%s): this one is called %s." "$(basename "$ROOT")" "$OTHER_ROOT" "$PROJECT"
+    else t "The name %s cannot be used here: this project is called %s." "$(basename "$ROOT")" "$PROJECT"; fi ;;
+  shared)
+    t "Warning: this project and %s use the same coordination folder. Run helie init in the one that should get its own." "$OTHER_ROOT" ;;
+  guest)
+    t "Warning: another folder uses the coordination of this project: %s. Run helie init there: it will get its own." "$OTHER_ROOT" ;;
+esac
+# Dossier personnel renommé : helie refresh transmet encore l'outil de l'ancien.
+if [ "$NAMING" = "home" ]; then
+  case "$KB_BIN" in
+    "$(dirname "$FORMER")"/*)
+      KB_BIN="$HOME/.claude-coord/_bin/kb"
+      FRONT_BIN_DIR="$(dirname "$KB_BIN")"
+      FRONT_SH="$FRONT_BIN_DIR/front.sh" ;;
+  esac
+fi
 # La vue personnalisée d'un projet se met à jour par cette commande, depuis le coordinateur et les enfants.
 VIEW_BIN="$FRONT_BIN_DIR/customview.py"
 # La mémoire du projet se tient par cette commande : fichiers à la forme convenue, index, vérification.
@@ -237,8 +268,13 @@ MEMORY_BIN="$FRONT_BIN_DIR/memfile.py"
 # L'outil de plan des sessions : un petit serveur MCP, le même pour le coordinateur et les enfants.
 PLAN_BIN="$FRONT_BIN_DIR/planmcp.py"
 PLAN_TOOL="mcp__helie__plan"
-FRONT_ON="${FRONT:-on}"
-AUTOSTART_ON="${AUTOSTART:-on}"
+prev() { # prev CLÉ : valeur actuelle dans coord/config.env, s'il existe
+  if [ -f coord/config.env ]; then
+    sed -n "s/^$1='\\(.*\\)'\$/\\1/p" coord/config.env | sed -n '1p'
+  fi
+}
+FRONT_ON="${FRONT:-$(prev FRONT)}"; FRONT_ON="${FRONT_ON:-on}"
+AUTOSTART_ON="${AUTOSTART:-$(prev AUTOSTART)}"; AUTOSTART_ON="${AUTOSTART_ON:-on}"
 case "$AUTOSTART_ON" in
   on|off) ;;
   *) t "AUTOSTART must be on or off." >&2; exit 1 ;;
@@ -278,11 +314,6 @@ esac
 # Modèle, effort, ultracode, nombre d'enfants : dans l'ordre, la variable passée à ce script, puis
 # (sans PROFILE explicite) ce que le projet a déjà dans coord/config.env, puis la valeur du profil.
 # Une mise à jour ne défait donc pas un réglage choisi depuis le front.
-prev() { # prev CLÉ : valeur actuelle dans coord/config.env, s'il existe
-  if [ -f coord/config.env ]; then
-    sed -n "s/^$1='\\(.*\\)'\$/\\1/p" coord/config.env | sed -n '1p'
-  fi
-}
 pick() { # pick <valeur passée> <clé> <valeur du profil>
   local old=""
   if [ -n "$1" ]; then printf '%s' "$1"; return 0; fi
@@ -327,7 +358,7 @@ case "$MERGE_METHOD" in
   squash|merge|rebase) ;;
   *) t "MERGE_METHOD must be squash, merge or rebase." >&2; exit 1 ;;
 esac
-AUTO_CLEAN="${AUTO_CLEAN:-on}"
+AUTO_CLEAN="$(pick "${AUTO_CLEAN:-}" AUTO_CLEAN on)"
 case "$AUTO_CLEAN" in
   on|off) ;;
   *) t "AUTO_CLEAN must be on or off." >&2; exit 1 ;;
@@ -378,9 +409,94 @@ else
   WORKFLOWS_DIR=".claude/workflows"
 fi
 
+USER_RULES=""
+if [ -n "${ALLOW_CMDS:-}" ]; then
+  OLDIFS="$IFS"
+  IFS=','
+  set -f
+  for cmd in $ALLOW_CMDS; do
+    cmd="$(printf '%s' "$cmd" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [ -z "$cmd" ]; then continue; fi
+    case "$cmd" in
+      *\"*|*\\*)
+        set +f; IFS="$OLDIFS"
+        t "ALLOW_CMDS: double quotes and backslashes are not supported (%s)." "$cmd" >&2
+        exit 1 ;;
+    esac
+    USER_RULES="$USER_RULES
+Bash($cmd *)"
+  done
+  set +f
+  IFS="$OLDIFS"
+fi
+
+case "${HELIE_LANG:-en}" in
+  fr|en) ;;
+  *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
+esac
+
+# Ce dossier se servait de la coordination d'un autre projet (même nom de dossier, ou copie d'un projet installé) : il
+# reçoit la sienne. Ce qu'ils partageaient reste à l'autre, rien n'y est touché.
+FORMER_BASE=""  # avec FORMER, l'ancien dossier de coordination : ce que ses réglages nomment encore
+if [ "$NAMING" = "home" ]; then
+  FORMER_BASE="$(dirname "$FORMER")"
+  t "The coordination folder of this project was in a home folder that no longer exists (%s). It is now %s." "$FORMER" "$COORD_DIR"
+elif [ "$NAMING" = "split" ]; then
+  # Son superviseur, inscrit ou non, écrirait encore dans l'ancien dossier. Pas par « coord/watch.sh stop » : celui d'une
+  # version précédente arrêterait le programme noté dans l'ancien dossier, qui est peut-être celui de l'autre projet.
+  if [ "$(uname -s)" = "Darwin" ]; then
+    in_plist="$(printf '%s' "$ROOT" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g')"
+    for plist in "$HOME/Library/LaunchAgents"/com.claude-coord.watch.*.plist; do
+      if [ -f "$plist" ] && grep -q -F ">$in_plist/coord/watch.sh<" "$plist"; then
+        launchctl bootout "gui/$(id -u)/$(basename "$plist" .plist)" 2>/dev/null || true
+        rm -f "$plist"
+      fi
+    done
+  else
+    # shellcheck source=/dev/null
+    ( . "$SRC/service.sh"; if svc_ok; then svc_others "$ROOT/coord/watch.sh" ""; fi ) || true
+  fi
+  LC_ALL=en_US.UTF-8 ps -axww -o pid= -o command= 2>/dev/null | while read -r pid cmd; do
+    case "$cmd" in *" $ROOT/coord/watch.sh run") kill "$pid" 2>/dev/null || true ;; esac
+  done
+  t "This folder was using the coordination of another project (%s). It now has its own, under the name %s: %s" "$OTHER_ROOT" "$PROJECT" "$COORD_DIR"
+  t "What they shared stays with the other project (%s): nothing was moved or deleted." "$FORMER"
+  t "Warning: the sessions already open in this folder (coordinator, children) keep using the former coordination. Stop them, then run coord/start-coordinator.sh."
+else
+  FORMER=""
+fi
+
 mkdir -p "$AGENTS_DIR" "$WORKFLOWS_DIR" coord "$(dirname "$KB_BIN")" "$FRONT_DIR" \
   "$COORD_DIR/project" "$COORD_DIR/children/_template" \
   "$COORD_DIR/knowledge" "$COORD_DIR/outputs" "$COORD_DIR/kb" "$COORD_DIR/graph"
+printf '%s\n' "$ROOT" > "$COORD_DIR/PROJECT_ROOT"  # à qui est ce dossier (naming.py)
+
+# Projet déplacé, copié ou séparé d'un autre : ses réglages nomment encore les anciens dossiers. coord/config.env vient en
+# dernier : c'est lui qui dit quel est l'ancien, si l'installation s'arrête en route et qu'on la relance.
+for settings in coord/child-settings.json coord/coordinator-settings.json; do
+  if [ -f "$settings" ] && python3 "$SRC/session_settings.py" move "$settings" "$ROOT" ${FORMER:+"$FORMER" "$COORD_DIR"} ${FORMER_BASE:+"$FORMER_BASE" "$HOME/.claude-coord"}; then
+    t "completed: %s (paths of this project)" "$settings"
+  fi
+done
+set_config() { # set_config <clé> <valeur> : change cette ligne de coord/config.env, à sa place
+  local kept
+  kept="$(mktemp)"
+  K="$1" V="$2" awk 'index($0, ENVIRON["K"] "=") == 1 { if (!n++) print ENVIRON["K"] "=\047" ENVIRON["V"] "\047"; next } { print }' coord/config.env > "$kept"
+  cat "$kept" > coord/config.env
+  rm -f "$kept"
+}
+if [ -n "$FORMER" ]; then
+  if [ "$PROJECT" != "$(prev PROJECT_NAME)" ]; then
+    set_config PROJECT_NAME "$PROJECT"
+    set_config COORD_NAME "coordinator-$(printf '%s' "$PROJECT" | tr -c 'A-Za-z0-9._-' '-')"
+  fi
+  if [ -n "$FORMER_BASE" ]; then
+    set_config KB_BIN "$KB_BIN"
+    set_config FRONT_SH "$FRONT_SH"
+    set_config FRONT_DIR "$FRONT_DIR"
+  fi
+  set_config COORD_DIR "$COORD_DIR"
+fi
 # Journaux, mémoire et liste des projets ne sont pas pour les autres comptes de la machine. Seulement notre
 # dossier : pas un autre choisi avec COORD_DIR ou HELIE_DATA, ni celui qu'un lien désigne.
 if [ -d "$HOME/.claude-coord" ] && [ ! -L "$HOME/.claude-coord" ] && [ -O "$HOME/.claude-coord" ]; then
@@ -390,10 +506,7 @@ fi
 # La langue d'Helie (fr ou en), commune à tous les projets : HELIE_LANG si tu la donnes, sinon celle déjà
 # choisie (fichier lang des données du front, que le front change aussi), sinon celle du système.
 if [ -n "${HELIE_LANG:-}" ]; then
-  case "$HELIE_LANG" in
-    fr|en) printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang" ;;
-    *) t "HELIE_LANG must be fr or en." >&2; exit 1 ;;
-  esac
+  printf '%s\n' "$HELIE_LANG" > "$FRONT_DIR/lang"
 elif [ ! -s "$FRONT_DIR/lang" ]; then
   helie_system_lang > "$FRONT_DIR/lang"
 fi
@@ -411,25 +524,21 @@ render() { # remplace les réglages du profil dans le texte lu sur stdin
       -e "s/@@MAX_CHILDREN@@/$MAX_CHILDREN/g"
 }
 
-same_settings() { # same_settings <a> <b> : vrai si deux réglages ne diffèrent que par l'ordre des règles et par ce
-  # qui reste de l'ancien nom d'Helie (Orbite), gardé exprès pour les sessions lancées avant (voir merge_settings), ou
-  # d'un ancien FRONT_PORT
-  FRONT_DENY_LIST="$FRONT_DENY" python3 - "$1" "$2" <<'__PY__' 2>/dev/null
-import json, os, re, sys
-def left_over(rule):
-    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
-                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
-def rules(path):
-    with open(path, encoding="utf-8") as f:
-        doc = json.load(f)
-    for key in ("allow", "deny"):
-        if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
-    if isinstance(doc.get("allowedMcpServers"), list):
-        doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
-    return doc
-sys.exit(0 if rules(sys.argv[1]) == rules(sys.argv[2]) else 1)
-__PY__
+nothing_new() { # nothing_new <nouvelle version> <en place> : vrai si un de tes fichiers de réglages a déjà tout ce qu'elle apporte
+  case "$2" in
+    *settings.json) python3 "$SRC/session_settings.py" nothing-new "$1" "$2" ;;
+    */config.env) ! grep -q -v -x -F -f "$2" "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+stale_new() { # stale_new <fichier> : vrai si <fichier>.new, laissé par une installation précédente, n'a plus rien à apporter
+  case "$1" in
+    *settings.json) return 0 ;;  # refait à chaque installation ; un ancien peut nommer d'anciens dossiers
+    # Ces cinq réglages y étaient proposés à leur valeur d'origine, même quand tu avais choisi l'autre.
+    */config.env) ! grep -v -E "^(PR_WATCH='on'|WATCH_INTERVAL='60'|AUTO_CLEAN='on'|AUTOSTART='on'|FRONT='on')\$" "$1.new" | grep -q -v -x -F -f "$1" ;;
+    *) same_file "$1.new" "$1" ;;  # un autre profil, demandé puis pas encore comparé, reste proposé
+  esac
 }
 
 same_file() { # same_file <a> <b> : vrai si le contenu est le même ; cmp (diffutils) manque sur certaines machines
@@ -461,12 +570,14 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
   if [ ! -e "$target" ]; then
     mv "$tmp" "$target"
     t "created: %s" "$target"
-  elif same_file "$tmp" "$target" || { [ "${target%settings.json}" != "$target" ] && same_settings "$tmp" "$target"; }; then
+  elif same_file "$tmp" "$target" || nothing_new "$tmp" "$target"; then
     rm -f "$tmp"
+    if [ -f "$target.new" ] && stale_new "$target"; then rm -f "$target.new"; fi
     t "unchanged: %s" "$target"
   else
     mv "$tmp" "$target.new"
-    t "already exists and differs -> new version in %s" "$target.new"
+    # merge_settings, juste après, peut encore retirer celle des réglages : c'est lui qui le dit.
+    case "$target" in *settings.json) ;; *) t "already exists and differs -> new version in %s" "$target.new" ;; esac
   fi
 }
 
@@ -484,7 +595,7 @@ tool() { # tool <chemin> : programme de l'outil lui-même (script, serveur) ; to
   else
     mv "$tmp" "$target"
     t "updated: %s" "$target"
-    case "$target" in "$FRONT_BIN_DIR"/front.*|"$FRONT_BIN_DIR"/service.sh|"$FRONT_BIN_DIR"/accounts.py|"$FRONT_BIN_DIR"/autoswitch.py|"$FRONT_BIN_DIR"/stats.py|"$FRONT_BIN_DIR"/codestats.py|"$FRONT_BIN_DIR"/ui.py|"$FRONT_BIN_DIR"/planning.py|"$FRONT_BIN_DIR"/customview.py|"$FRONT_BIN_DIR"/webpush.py|"$FRONT_BIN_DIR"/memfile.py|"$FRONT_BIN_DIR"/i18n.py|"$FRONT_BIN_DIR"/locales/*) FRONT_CHANGED=1 ;; esac
+    case "$target" in "$FRONT_BIN_DIR"/front.*|"$FRONT_BIN_DIR"/service.sh|"$FRONT_BIN_DIR"/accounts.py|"$FRONT_BIN_DIR"/autoswitch.py|"$FRONT_BIN_DIR"/stats.py|"$FRONT_BIN_DIR"/codestats.py|"$FRONT_BIN_DIR"/naming.py|"$FRONT_BIN_DIR"/ui.py|"$FRONT_BIN_DIR"/planning.py|"$FRONT_BIN_DIR"/customview.py|"$FRONT_BIN_DIR"/webpush.py|"$FRONT_BIN_DIR"/memfile.py|"$FRONT_BIN_DIR"/i18n.py|"$FRONT_BIN_DIR"/locales/*) FRONT_CHANGED=1 ;; esac
   fi
 }
 
@@ -500,76 +611,12 @@ keep() { # keep <chemin> : comme put, mais pour un fichier que tu remplis toi-m�
 merge_settings() { # merge_settings <fichier> [règles] : complète un fichier de réglages déjà en place, sans toucher à tes règles
   # Le hook d'autorisation, les interdits autour du front et les commandes propres à l'outil (une par ligne
   # dans le second argument) en font partie : un projet installé avant eux les reçoit ici. Si le fichier
-  # vaut alors la nouvelle version, celle-ci n'est pas gardée à côté.
+  # a alors tout ce que la nouvelle version apporte, celle-ci n'est pas gardée à côté.
   if [ ! -f "$1.new" ]; then return 0; fi
-  local said
-  said="$(mktemp)"
-  FRONT_DENY_LIST="$FRONT_DENY" TOOL_ALLOW_LIST="${2:-}" python3 - "$1" "$1.new" "$said" <<'__PY__' || true
-import json, os, re, sys
-cur_path, new_path = sys.argv[1], sys.argv[2]
-try:
-    with open(cur_path, encoding="utf-8") as f:
-        cur = json.load(f)
-    with open(new_path, encoding="utf-8") as f:
-        new = json.load(f)
-except (OSError, ValueError):
-    sys.exit(0)
-changed = False
-for event in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest"):  # les hooks de l'outil : contexte du projet, agents tenus à leur place, forme de la mémoire, demandes d'autorisation
-    if event in (new.get("hooks") or {}) and event not in (cur.get("hooks") or {}):
-        cur.setdefault("hooks", {})[event] = new["hooks"][event]
-        changed = True
-for key in ("disableClaudeAiConnectors", "allowedMcpServers", "autoMemoryEnabled"):  # contexte allégé : posé une fois, ton choix reste ensuite
-    if key in new and key not in cur:
-        cur[key] = new[key]
-        changed = True
-# L'outil de plan s'appelait « orbite » (l'ancien nom d'Helie) ; coord/mcp.json le nomme désormais « helie ». Le
-# nouveau nom s'ajoute à la liste d'autorisés ; l'ancien y reste pour les sessions lancées avant la réinstallation.
-names = [e.get("serverName") for e in cur.get("allowedMcpServers") or [] if isinstance(e, dict)] if isinstance(cur.get("allowedMcpServers"), list) else []
-if "orbite" in names and "helie" not in names:
-    cur["allowedMcpServers"].insert(0, {"serverName": "helie"})
-    changed = True
-ours = lambda entry: any("coord/session-context.py" in str(h.get("command")) for h in (entry.get("hooks") or []) if isinstance(h, dict))
-for event in ("PreToolUse", "PostToolUse"):  # ces hooks suivent la version de l'outil ; tes propres hooks restent
-    mine = [x for x in ((new.get("hooks") or {}).get(event) or []) if isinstance(x, dict) and ours(x)]
-    have = (cur.get("hooks") or {}).get(event)
-    if mine and isinstance(have, list):
-        kept = [x for x in have if not (isinstance(x, dict) and ours(x))]
-        if [x for x in have if isinstance(x, dict) and ours(x)] != mine:
-            cur["hooks"][event] = kept + mine
-            changed = True
-deny = cur.setdefault("permissions", {}).setdefault("deny", [])
-for rule in os.environ.get("FRONT_DENY_LIST", "").splitlines():
-    if rule.strip() and rule not in deny:
-        deny.append(rule)
-        changed = True
-allow = cur["permissions"].setdefault("allow", [])
-for rule in os.environ.get("TOOL_ALLOW_LIST", "").splitlines():
-    if rule.strip() and rule not in allow:
-        allow.append(rule)
-        changed = True
-if changed:
-    with open(cur_path, "w", encoding="utf-8") as f:
-        json.dump(cur, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    with open(sys.argv[3], "w", encoding="utf-8") as f:  # le bash affiche le message, dans la langue d'Helie
-        f.write(cur_path)
-def left_over(rule):  # même règle que same_settings
-    return rule == "mcp__orbite__plan" or (re.match(r"Bash\(\*(127\.0\.0\.1|localhost):\d+\*\)$", str(rule))
-                                           and rule not in os.environ["FRONT_DENY_LIST"].splitlines())
-def rules(doc):  # l'ordre des règles ne compte pas, ni ce qui reste de l'ancien nom d'Helie (gardé plus haut)
-    doc = json.loads(json.dumps(doc))
-    for key in ("allow", "deny"):
-        if isinstance((doc.get("permissions") or {}).get(key), list):
-            doc["permissions"][key] = sorted(r for r in doc["permissions"][key] if not left_over(r))
-    if isinstance(doc.get("allowedMcpServers"), list):
-        doc["allowedMcpServers"] = [e for e in doc["allowedMcpServers"] if e != {"serverName": "orbite"}]
-    return doc
-if rules(cur) == rules(new):
-    os.remove(new_path)
-__PY__
-  if [ -s "$said" ]; then t "completed: %s (tool hooks, deny rules around the front, tool commands)" "$(cat "$said")"; fi
-  rm -f "$said"
+  if FRONT_DENY_LIST="$FRONT_DENY" TOOL_ALLOW_LIST="${2:-}" python3 "$SRC/session_settings.py" merge "$1" "$1.new"; then
+    t "completed: %s (tool hooks, deny rules around the front, tool commands)" "$1"
+  fi
+  if [ -f "$1.new" ]; then t "already exists and differs -> new version in %s" "$1.new"; fi
 }
 
 json_array() { # une règle par ligne sur stdin -> éléments d'un tableau JSON
@@ -595,11 +642,11 @@ CONFIG_NEW="$(mktemp)"
   printf "CHILD_PERMISSION_MODE='%s'\n" "$PERM_MODE"
   printf "COORD_PERMISSION_MODE='%s'\n" "$COORD_PERM_MODE"
   printf "KB_BIN='%s'\n" "$KB_BIN"
-  printf "PR_WATCH='on'\n"
+  printf "PR_WATCH='%s'\n" "$(pick "" PR_WATCH on)"
   printf "AUTO_CLEAN='%s'\n" "$AUTO_CLEAN"
   printf "AUTO_MERGE='%s'\n" "$AUTO_MERGE"
   printf "MERGE_METHOD='%s'\n" "$MERGE_METHOD"
-  printf "WATCH_INTERVAL='60'\n"
+  printf "WATCH_INTERVAL='%s'\n" "$(pick "" WATCH_INTERVAL 60)"
   printf "AUTOSTART='%s'\n" "$AUTOSTART_ON"
   printf "FRONT='%s'\n" "$FRONT_ON"
   printf "FRONT_SH='%s'\n" "$FRONT_SH"
@@ -624,7 +671,7 @@ if [ -f coord/config.env ]; then
       fi
     done < "$CONFIG_NEW" > "$MERGED"
     # Les lignes que ce script ne connaît pas (ajoutées à la main) sont gardées à la fin.
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do  # la dernière, même sans saut de ligne
       key="${line%%=*}"
       if ! grep -q "^$key=" "$CONFIG_NEW"; then printf '%s\n' "$line"; fi
     done < coord/config.env >> "$MERGED"
@@ -725,27 +772,6 @@ if [ "$FRONT_ON" = "on" ]; then
 fi
 HOOKS_JSON="$(printf '  "hooks": {\n%s%s\n  },' "$HOOK_START" "$HOOK_ASK")"
 
-USER_RULES=""
-if [ -n "${ALLOW_CMDS:-}" ]; then
-  OLDIFS="$IFS"
-  IFS=','
-  set -f
-  for cmd in $ALLOW_CMDS; do
-    cmd="$(printf '%s' "$cmd" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-    if [ -z "$cmd" ]; then continue; fi
-    case "$cmd" in
-      *\"*|*\\*)
-        set +f; IFS="$OLDIFS"
-        t "ALLOW_CMDS: double quotes and backslashes are not supported (%s)." "$cmd" >&2
-        exit 1 ;;
-    esac
-    USER_RULES="$USER_RULES
-Bash($cmd *)"
-  done
-  set +f
-  IFS="$OLDIFS"
-fi
-
 # Contexte allégé : une session de projet n'a pas besoin des connecteurs claude.ai (Gmail, Drive…) ni de la mémoire
 # automatique de Claude Code, que la mémoire du projet remplace. Mesuré : environ 5 000 tokens de moins relus à
 # chaque appel (9 % du socle d'un enfant). Les connecteurs qu'un projet garde se choisissent depuis le front,
@@ -755,6 +781,7 @@ LIGHT_JSON='  "disableClaudeAiConnectors": true,
   "allowedMcpServers": [ { "serverName": "helie" } ],
   "autoMemoryEnabled": false,'
 
+CHILD_NEW="$(mktemp)"
 {
   printf '{\n  "crossSessionInbound": "accept",\n'
   printf '%s\n' "$LIGHT_JSON"
@@ -764,8 +791,14 @@ LIGHT_JSON='  "disableClaudeAiConnectors": true,
   printf '    ],\n    "deny": [\n'
   printf '%s\n' "$DENY_RULES" | json_array
   printf '    ]\n  }\n}\n'
-} | put coord/child-settings.json
-merge_settings coord/child-settings.json "Bash($VIEW_BIN *)
+} > "$CHILD_NEW"
+# Des commandes de test déjà autorisées (ALLOW_CMDS donné une autre fois, ou ajoutées à la main) : rien à conseiller.
+OWN_COMMANDS="$USER_RULES"
+if python3 "$SRC/session_settings.py" own-commands coord/child-settings.json "$CHILD_NEW"; then OWN_COMMANDS=1; fi
+put coord/child-settings.json < "$CHILD_NEW"
+rm -f "$CHILD_NEW"
+merge_settings coord/child-settings.json "$USER_RULES
+Bash($VIEW_BIN *)
 Bash($MEMORY_BIN *)
 Bash(grep *)
 Bash(sleep *)
@@ -905,6 +938,8 @@ tool "$FRONT_BIN_DIR/stats.py" < "$SRC/stats.py"
 
 tool "$FRONT_BIN_DIR/codestats.py" < "$SRC/codestats.py"
 
+tool "$FRONT_BIN_DIR/naming.py" < "$SRC/naming.py"
+
 # Avant front.sh et la relance du front : il charge ce fichier (démarrage automatique sous Linux).
 tool "$FRONT_BIN_DIR/service.sh" < "$SRC/service.sh"
 tool "$FRONT_SH" < "$SRC/front.sh"
@@ -922,18 +957,19 @@ chmod +x "$FRONT_SH"
 
 # Inscrit ce projet dans la liste du front (une ligne : nom, dossier de coordination, dossier du projet).
 FRONT_NAME="$(python3 - "$FRONT_DIR/projects.tsv" "$PROJECT" "$COORD_DIR" "$ROOT" <<'__PY__'
-import re, sys
+import os, re, sys
 path, name, coord, root = sys.argv[1:5]
 rows = []
 try:
     with open(path, encoding="utf-8") as f:
         for line in f.read().splitlines():
             p = line.split("\t")
-            if len(p) >= 2 and p[1] != coord:
+            if len(p) >= 2 and p[1] != coord and p[2:3] != [root]:  # ni ce projet sous un autre dossier
                 rows.append(p)
 except OSError:
     pass
 slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "projet"  # i18n-ok : identifiant du projet dans le front, gardé tel quel
+rows = [p for p in rows if p[0] != slug or any(os.path.isdir(d) for d in p[1:3])]  # projet et coordination disparus : nom libre
 used = {p[0] for p in rows}
 base, n = slug, 2
 while slug in used:
@@ -1177,7 +1213,7 @@ fi
 t "2. Fill in %s/project/INSTRUCTIONS.md (the project's standing rules)." "$COORD_DIR"
 t "3. Drop your documents in %s/knowledge, then check with: coord/kb.sh status" "$COORD_DIR"
 t "4. Read coord/child-settings.json again: it is the list of what children do without asking you."
-if [ -z "$USER_RULES" ]; then
+if [ -z "$OWN_COMMANDS" ]; then
   t "   No test command declared: add them (or run again with ALLOW_CMDS='npm test,npm run lint'),"
   t "   otherwise each child will stop to ask you for permission to run the tests."
 fi
