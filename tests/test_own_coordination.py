@@ -3,10 +3,12 @@
 L'installeur tourne avec un HOME temporaire et des doublures pour tout programme extérieur ; rien n'est lancé."""
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -121,6 +123,39 @@ class Names(Folder):
             self.assertEqual(self.resolve(rel, coord=coord)[::3], ("shared", other))
         self.assertEqual(self.resolve("clients/app")[:2], ("split", "app-2"))
 
+    def test_a_folder_name_that_the_split_cannot_reuse(self):
+        self.project("work/app", "app")
+        shutil.copytree(self.path("work/app"), self.path("clients/app"))
+        with open(os.path.join(self.front, "projects.tsv"), "a", encoding="utf-8") as f:
+            f.write("app-2\t%s\t%s\n" % (os.path.join(self.base, "app"), self.path("clients/app")))
+        self.assertEqual(self.resolve("clients/app")[:2], ("split", "app-2"))
+
+    def test_config_env_is_read_as_bash_reads_it(self):
+        home = os.path.expanduser("~")
+        for line, want in (("'/a b/c'", "/a b/c"), ("'/a'  # mine", "/a"), ('"$HOME/x"', home + "/x"), ('"${HOME}/x"', home + "/x"),
+                           ("~/x", home + "/x"), ("/a/b", "/a/b"), ("'$HOME/x'", None), ('"$OTHER/x"', None), ("x/y", None),
+                           ("'/a", None), ("", None)):
+            write(self.path("p/coord/config.env"), "COORD_DIR=%s\nPROJECT_NAME='app'  # my name\n" % line)
+            self.assertEqual(naming.config(self.path("p")), dict({"PROJECT_NAME": "app"}, **({"COORD_DIR": want} if want else {})), line)
+
+    def test_another_home_folder(self):
+        root = self.project("work/app", "app")
+        write(os.path.join(root, "coord", "config.env"), "COORD_DIR='/nowhere/old/.claude-coord/app'\nPROJECT_NAME='app'\n")
+        write(os.path.join(self.base, "app", naming.OWNER), "/nowhere/old/work/app\n")
+        os.remove(os.path.join(self.front, "projects.tsv"))
+        self.assertEqual(self.resolve("work/app"), ("home", "app", "app", None))
+        self.assertEqual(self.resolve("work/app", coord=os.path.join(self.base, "app"))[:3], ("home", "app", "app"))
+        self.project("clients/app", "app")  # ce nom est déjà pris ici
+        self.assertEqual(self.resolve("work/app"), ("home", "app-2", "app-2", None))
+        # un dossier choisi à la main, sur un disque débranché : ce n'est pas à nous d'en changer
+        write(os.path.join(root, "coord", "config.env"), "COORD_DIR='/nowhere/disk/app'\nPROJECT_NAME='app'\n")
+        self.assertEqual(naming.resolve(root, self.base, self.front)[::2], ("keep", "/nowhere/disk/app"))
+
+    def test_a_project_deleted_with_its_coordination_frees_its_name(self):
+        shutil.rmtree(self.project("work/app", "app"))
+        shutil.rmtree(os.path.join(self.base, "app"))
+        self.assertEqual(self.resolve("clients/app"), ("new", "app", "app", None))
+
     def test_a_given_name_or_folder_that_is_taken_is_refused(self):
         self.project("work/app", "app")
         self.assertEqual(self.resolve("clients/x", name="APP")[0], "taken")
@@ -150,9 +185,11 @@ class Settings(unittest.TestCase):
             self.assertFalse(session_settings.nothing_new(self.NEW, cur), cur)
 
     def test_paths_follow_the_project(self):
-        doc = {"a": ["Read(//w/app/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/w/app/x*)", "python3 '/w/app/coord/x'", "/w/app"]}
+        doc = {"a": ["Read(//w/app/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/w/app/x*)", "python3 '/w/app/coord/x'", "/w/app",
+                     "Read(//w/app 2/**)", "/w/app copy", "Bash(cat /w/app *)"]}
         self.assertEqual(session_settings.move(doc, [("/w/app", "/new")])["a"],
-                         ["Read(//new/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/new/x*)", "python3 '/new/coord/x'", "/new"])
+                         ["Read(//new/**)", "Read(//w/app-2/**)", "Read(//w/w/app/**)", "Bash(*/new/x*)", "python3 '/new/coord/x'", "/new",
+                          "Read(//w/app 2/**)", "/w/app copy", "Bash(cat /new *)"])
 
 
 class Installed(Folder):
@@ -217,11 +254,82 @@ class Installed(Folder):
         self.assertEqual(read(instructions), "mine\n")
         self.assertEqual(self.config("work/app"), ("app", "app", "coordinator-app"))
 
+        # la proposition d'une version précédente, restée là, nomme l'ancien dossier : elle ne doit rien y remettre
+        shutil.copy(self.path("clients/app/coord/child-settings.json"), self.path("clients/app/coord/child-settings.json.new"))
         os.rename(self.path("clients/app"), self.path("moved"))
         self.init("moved")
         self.assertEqual(self.config("moved"), ("app-2", "app-2", "coordinator-app-2"))
         self.assertNotIn(self.path("clients/app"), read(self.path("moved/coord/child-settings.json")))
         self.assertEqual(self.listed(), {"app": "work/app", "copy": "work/copy", "app-2": "moved"})
+        self.assertEqual(self.new_files(), [])
+
+    def test_two_projects_a_previous_version_let_share(self):
+        self.init("work/app")
+        self.init("work/R&D")  # deviendra le second « app » : même coordination, connue de lui seul
+        for name in ("config.env", "child-settings.json"):
+            text = read(self.path("work/R&D/coord", name))
+            write(self.path("work/R&D/coord", name), text.replace(os.path.join(self.base, "R&D"), os.path.join(self.base, "app"))
+                  .replace("PROJECT_NAME='R&D'", "PROJECT_NAME='app'"))
+        listed = os.path.join(self.front, "projects.tsv")
+        write(listed, "".join(line for line in read(listed).splitlines(True) if "R&D" not in line))
+        shutil.rmtree(os.path.join(self.base, "R&D"))
+        plists = [os.path.join(self.home, "Library/LaunchAgents/com.claude-coord.watch.%s.plist" % n) for n in ("app", "other")]
+        for plist, root in zip(plists, ("work/R&D", "work/app")):
+            os.makedirs(os.path.dirname(plist), exist_ok=True)
+            with open(plist, "wb") as f:
+                plistlib.dump({"ProgramArguments": ["/bin/bash", self.path(root, "coord/watch.sh"), "run"]}, f)
+        self.assertNotIn("Warning", self.refresh())
+        write(os.path.join(self.home, ".claude.json"), json.dumps({"projects": {self.path("work/R&D"): {}, self.path("work/app"): {}}}))
+        self.assertIn("another folder uses the coordination of this project: %s." % self.path("work/R&D"), self.refresh())
+        said = self.init("work/R&D")
+        self.assertIn("It now has its own, under the name R&D", said)
+        self.assertIn("Warning: the sessions already open in this folder", said)
+        self.assertNotIn("Warning", self.refresh())
+        self.assertEqual([os.path.exists(p) for p in plists], [sys.platform != "darwin", True])
+
+    def test_a_copy_can_stop_its_own_supervisor_only(self):
+        self.init("work/app")
+        shutil.copytree(self.path("work/app"), self.path("work/copy"))
+        loops = []
+        for rel in ("work/app", "work/copy"):  # une boucle factice, sous le nom de la vraie
+            write(self.path(rel, "coord/watch.sh.real"), read(self.path(rel, "coord/watch.sh")))
+            write(self.path(rel, "coord/watch.sh"), ': > "$0.ready"\nsleep 60\n:\n')
+            loops.append(subprocess.Popen(["/bin/bash", self.path(rel, "coord/watch.sh"), "run"]))
+            self.addCleanup(loops[-1].wait)
+            self.addCleanup(loops[-1].kill)
+            for _ in range(200):  # la boucle a lu son script : on peut remettre le vrai à sa place
+                if os.path.exists(self.path(rel, "coord/watch.sh.ready")):
+                    break
+                time.sleep(0.05)
+        pidfile = os.path.join(self.base, "app", "watch.pid")
+        write(pidfile, "%d\n" % loops[0].pid)
+        os.rename(self.path("work/copy/coord/watch.sh.real"), self.path("work/copy/coord/watch.sh"))
+        r = subprocess.run(["bash", "coord/watch.sh", "stop"], cwd=self.path("work/copy"), env=self.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "Supervisor stopped. It will not restart on its own."), r.stderr)
+        loops[1].wait(10)
+        self.assertIsNone(loops[0].poll())
+        self.assertTrue(os.path.exists(pidfile))
+
+    def test_a_project_installed_twice_under_two_names(self):
+        self.init("work/site-web", PROJECT_NAME="site")
+        empty = os.path.join(self.base, "site-web")
+        os.makedirs(empty)
+        with open(os.path.join(self.front, "projects.tsv"), "a", encoding="utf-8") as f:
+            f.write("site-web\t%s\t%s\n" % (empty, self.path("work/site-web")))
+        self.refresh()
+        self.assertEqual(read(os.path.join(self.front, "projects.tsv")),
+                         "site\t%s\t%s\n" % (os.path.join(self.base, "site"), self.path("work/site-web")))
+
+    def test_another_home_folder_is_written_everywhere(self):
+        self.init("work/app")
+        self.init("work/-t")  # un nom qui commence par un tiret n'est pas une option
+        for name in ("config.env", "child-settings.json"):
+            write(self.path("work/app/coord", name), read(self.path("work/app/coord", name)).replace(self.home, "/nowhere/old"))
+        self.assertIn("It is now %s" % os.path.join(self.base, "app"), self.init("work/app"))
+        for name in ("config.env", "child-settings.json"):
+            self.assertNotIn("/nowhere/old", read(self.path("work/app/coord", name)))
+        self.assertEqual(self.config("work/app"), ("app", "app", "coordinator-app"))
+        self.assertNotIn("failed", self.refresh())
         self.assertEqual(self.new_files(), [])
 
     def test_a_vanished_project_is_asked_about_and_nothing_is_installed(self):
@@ -245,7 +353,14 @@ class Installed(Folder):
         doc["disableClaudeAiConnectors"] = False
         write(settings, json.dumps(doc))
         config = self.path("work/app/coord/config.env")
-        write(config, read(config).replace("WATCH_INTERVAL='60'", "WATCH_INTERVAL='30'") + "MINE='1'\n")
+        write(config, read(config).replace("WATCH_INTERVAL='60'", "WATCH_INTERVAL='30'").replace("AUTO_CLEAN='on'", "AUTO_CLEAN='off'")
+              .replace("PR_WATCH='on'\n", "") + "MINE='1'")  # sans saut de ligne final
+        for name in ("child-settings.json", "config.env"):  # laissés par une version précédente
+            shutil.copy(self.path("work/app/coord", name), self.path("work/app/coord", name + ".new"))
+        self.assertNotIn(".new", self.init("work/app"))
+        self.assertEqual(self.new_files(), [])
+        self.assertIn("MINE='1'\n", read(config))
+        self.assertIn("PR_WATCH='on'\n", read(config))
         before = read(settings), read(config)
         self.assertNotIn(".new", self.refresh())
         self.assertEqual((read(settings), read(config)), before)

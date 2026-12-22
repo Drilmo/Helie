@@ -227,8 +227,8 @@ FRONT_BIN_DIR="$(dirname "$KB_BIN")"
 FRONT_DIR="${HELIE_DATA:-$HOME/.claude-coord/_front}"
 FRONT_SH="$FRONT_BIN_DIR/front.sh"
 # Le nom et le dossier de coordination de ce projet, jamais ceux d'un autre (naming.py).
-NAMED="$(python3 "$SRC/naming.py" --base "$HOME/.claude-coord" --front "$FRONT_DIR" --name "${PROJECT_NAME:-}" --coord "${COORD_DIR:-}" "$ROOT")"
-{ IFS= read -r NAMING; IFS= read -r PROJECT; IFS= read -r COORD_DIR; IFS= read -r OTHER_NAME; IFS= read -r OTHER_COORD; IFS= read -r OTHER_ROOT; } <<__NAMED__
+NAMED="$(python3 "$SRC/naming.py" --base "$HOME/.claude-coord" --front "$FRONT_DIR" --name="${PROJECT_NAME:-}" --coord="${COORD_DIR:-}" "$ROOT")"
+{ IFS= read -r NAMING; IFS= read -r PROJECT; IFS= read -r COORD_DIR; IFS= read -r OTHER_NAME; IFS= read -r OTHER_COORD; IFS= read -r OTHER_ROOT; IFS= read -r FORMER; } <<__NAMED__
 $NAMED
 __NAMED__
 case "$NAMING" in
@@ -249,6 +249,8 @@ case "$NAMING" in
     else t "The name %s cannot be used here: this project is called %s." "$(basename "$ROOT")" "$PROJECT"; fi ;;
   shared)
     t "Warning: this project and %s use the same coordination folder. Run helie init in the one that should get its own." "$OTHER_ROOT" ;;
+  guest)
+    t "Warning: another folder uses the coordination of this project: %s. Run helie init there: it will get its own." "$OTHER_ROOT" ;;
 esac
 # La vue personnalisée d'un projet se met à jour par cette commande, depuis le coordinateur et les enfants.
 VIEW_BIN="$FRONT_BIN_DIR/customview.py"
@@ -257,8 +259,13 @@ MEMORY_BIN="$FRONT_BIN_DIR/memfile.py"
 # L'outil de plan des sessions : un petit serveur MCP, le même pour le coordinateur et les enfants.
 PLAN_BIN="$FRONT_BIN_DIR/planmcp.py"
 PLAN_TOOL="mcp__helie__plan"
-FRONT_ON="${FRONT:-on}"
-AUTOSTART_ON="${AUTOSTART:-on}"
+prev() { # prev CLÉ : valeur actuelle dans coord/config.env, s'il existe
+  if [ -f coord/config.env ]; then
+    sed -n "s/^$1='\\(.*\\)'\$/\\1/p" coord/config.env | sed -n '1p'
+  fi
+}
+FRONT_ON="${FRONT:-$(prev FRONT)}"; FRONT_ON="${FRONT_ON:-on}"
+AUTOSTART_ON="${AUTOSTART:-$(prev AUTOSTART)}"; AUTOSTART_ON="${AUTOSTART_ON:-on}"
 case "$AUTOSTART_ON" in
   on|off) ;;
   *) t "AUTOSTART must be on or off." >&2; exit 1 ;;
@@ -298,11 +305,6 @@ esac
 # Modèle, effort, ultracode, nombre d'enfants : dans l'ordre, la variable passée à ce script, puis
 # (sans PROFILE explicite) ce que le projet a déjà dans coord/config.env, puis la valeur du profil.
 # Une mise à jour ne défait donc pas un réglage choisi depuis le front.
-prev() { # prev CLÉ : valeur actuelle dans coord/config.env, s'il existe
-  if [ -f coord/config.env ]; then
-    sed -n "s/^$1='\\(.*\\)'\$/\\1/p" coord/config.env | sed -n '1p'
-  fi
-}
 pick() { # pick <valeur passée> <clé> <valeur du profil>
   local old=""
   if [ -n "$1" ]; then printf '%s' "$1"; return 0; fi
@@ -347,7 +349,7 @@ case "$MERGE_METHOD" in
   squash|merge|rebase) ;;
   *) t "MERGE_METHOD must be squash, merge or rebase." >&2; exit 1 ;;
 esac
-AUTO_CLEAN="${AUTO_CLEAN:-on}"
+AUTO_CLEAN="$(pick "${AUTO_CLEAN:-}" AUTO_CLEAN on)"
 case "$AUTO_CLEAN" in
   on|off) ;;
   *) t "AUTO_CLEAN must be on or off." >&2; exit 1 ;;
@@ -400,14 +402,21 @@ fi
 
 # Ce dossier se servait de la coordination d'un autre projet (même nom de dossier, ou copie d'un projet installé) : il
 # reçoit la sienne. Ce qu'ils partageaient reste à l'autre, rien n'y est touché.
-SPLIT_FROM=""
-if [ "$NAMING" = "split" ]; then
-  SPLIT_FROM="$(prev COORD_DIR)"
+FORMER_BASE=""  # avec FORMER, l'ancien dossier de coordination : ce que ses réglages nomment encore
+OUTDATED=""     # les lignes de coord/config.env à refaire
+if [ "$NAMING" = "home" ]; then
+  FORMER_BASE="$(dirname "$FORMER")"
+  OUTDATED="COORD_DIR|KB_BIN|FRONT_SH|FRONT_DIR"
+  if [ "$PROJECT" != "$(prev PROJECT_NAME)" ]; then OUTDATED="$OUTDATED|PROJECT_NAME|COORD_NAME"; fi
+  t "The coordination folder of this project was in a home folder that no longer exists (%s). It is now %s." "$FORMER" "$COORD_DIR"
+elif [ "$NAMING" = "split" ]; then
+  OUTDATED="COORD_DIR|PROJECT_NAME|COORD_NAME"
   # Son superviseur, inscrit ou non, écrirait encore dans l'ancien dossier. Pas par « coord/watch.sh stop » : celui d'une
   # version précédente arrêterait le programme noté dans l'ancien dossier, qui est peut-être celui de l'autre projet.
   if [ "$(uname -s)" = "Darwin" ]; then
+    in_plist="$(printf '%s' "$ROOT" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g')"
     for plist in "$HOME/Library/LaunchAgents"/com.claude-coord.watch.*.plist; do
-      if [ -f "$plist" ] && grep -q -F ">$ROOT/coord/watch.sh<" "$plist"; then
+      if [ -f "$plist" ] && grep -q -F ">$in_plist/coord/watch.sh<" "$plist"; then
         launchctl bootout "gui/$(id -u)/$(basename "$plist" .plist)" 2>/dev/null || true
         rm -f "$plist"
       fi
@@ -419,13 +428,17 @@ if [ "$NAMING" = "split" ]; then
   LC_ALL=en_US.UTF-8 ps -axww -o pid= -o command= 2>/dev/null | while read -r pid cmd; do
     case "$cmd" in *" $ROOT/coord/watch.sh run") kill "$pid" 2>/dev/null || true ;; esac
   done
-  # Ces trois lignes sont remises plus bas, avec le nouveau nom.
+  t "This folder was using the coordination of another project (%s). It now has its own, under the name %s: %s" "$OTHER_ROOT" "$PROJECT" "$COORD_DIR"
+  t "What they shared stays with the other project (%s): nothing was moved or deleted." "$FORMER"
+  t "Warning: the sessions already open in this folder (coordinator, children) keep using the former coordination. Stop them, then run coord/start-coordinator.sh."
+else
+  FORMER=""
+fi
+if [ -n "$OUTDATED" ]; then  # remises plus bas, avec leur nouvelle valeur
   kept="$(mktemp)"
-  grep -v -E '^(COORD_DIR|PROJECT_NAME|COORD_NAME)=' coord/config.env > "$kept" || true
+  grep -v -E "^($OUTDATED)=" coord/config.env > "$kept" || true
   cat "$kept" > coord/config.env
   rm -f "$kept"
-  t "This folder was using the coordination of another project (%s). It now has its own, under the name %s: %s" "$OTHER_ROOT" "$PROJECT" "$COORD_DIR"
-  t "What they shared stays with the other project (%s): nothing was moved or deleted." "$SPLIT_FROM"
 fi
 
 mkdir -p "$AGENTS_DIR" "$WORKFLOWS_DIR" coord "$(dirname "$KB_BIN")" "$FRONT_DIR" \
@@ -500,7 +513,7 @@ put() { # put <chemin> : écrit stdin dans <chemin> sans écraser
     mv "$tmp" "$target"
     t "created: %s" "$target"
   elif same_file "$tmp" "$target" || nothing_new "$tmp" "$target"; then
-    rm -f "$tmp"
+    rm -f "$tmp" "$target.new"  # et la proposition d'une installation précédente : elle n'a plus rien à apporter
     t "unchanged: %s" "$target"
   else
     mv "$tmp" "$target.new"
@@ -599,7 +612,7 @@ if [ -f coord/config.env ]; then
       fi
     done < "$CONFIG_NEW" > "$MERGED"
     # Les lignes que ce script ne connaît pas (ajoutées à la main) sont gardées à la fin.
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do  # la dernière, même sans saut de ligne
       key="${line%%=*}"
       if ! grep -q "^$key=" "$CONFIG_NEW"; then printf '%s\n' "$line"; fi
     done < coord/config.env >> "$MERGED"
@@ -732,7 +745,7 @@ LIGHT_JSON='  "disableClaudeAiConnectors": true,
 
 # Projet déplacé, copié ou séparé d'un autre : ses réglages nomment encore les anciens dossiers.
 for settings in coord/child-settings.json coord/coordinator-settings.json; do
-  if [ -f "$settings" ] && python3 "$SRC/session_settings.py" move "$settings" "$ROOT" ${SPLIT_FROM:+"$SPLIT_FROM" "$COORD_DIR"}; then
+  if [ -f "$settings" ] && python3 "$SRC/session_settings.py" move "$settings" "$ROOT" ${FORMER:+"$FORMER" "$COORD_DIR"} ${FORMER_BASE:+"$FORMER_BASE" "$HOME/.claude-coord"}; then
     t "completed: %s (paths of this project)" "$settings"
   fi
 done

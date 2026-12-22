@@ -6,7 +6,7 @@ version n'est posée à côté (.new) que si elle apporte quelque chose qui manq
 
   session_settings.py nothing-new <nouvelle version> <en place>   0 si elle n'apporte rien
   session_settings.py merge <en place> <nouvelle version>         complète, retire la nouvelle version si elle n'apporte plus rien
-  session_settings.py move <en place> <projet> [<ancienne coordination> <nouvelle>]   remet les chemins à jour
+  session_settings.py move <en place> <projet> [<ancien dossier> <nouveau>]...        remet les chemins à jour
   session_settings.py own-commands <en place> <nouvelle version>  0 si le projet autorise déjà des commandes à lui
 
 merge lit deux listes de règles, une par ligne, dans l'environnement : FRONT_DENY_LIST (interdites) et TOOL_ALLOW_LIST
@@ -100,8 +100,10 @@ def merge(cur, new, deny_rules, allow_rules):
 
 
 def moved(text, old, new):
-    """text, où le dossier old devient new ; un autre dossier dont le nom commence pareil n'est pas touché."""
-    return re.sub(r"(?<![^\s'\"(/=:*])" + re.escape(old) + r"(?=[/'\"\s)]|$)", lambda _m: new, text)
+    """text, où le dossier old devient new ; un autre dossier dont le nom commence pareil n'est pas touché. Une espace ne
+    finit un chemin que dans une commande : « Read(//projets/app 2/**) » est un voisin, pas « app »."""
+    end = r"(?=[/'\")]|$)" if re.match(r"/|(?!Bash\()\w+\(", text) else r"(?=[/'\"\s)]|$)"
+    return re.sub(r"(?<![^\s'\"(/=:*])" + re.escape(old) + end, lambda _m: new, text)
 
 
 def move(doc, pairs):
@@ -145,9 +147,7 @@ def main(argv):
                 os.remove(argv[2])
             return 0 if changed else 3
         if what == "move":
-            root, pairs = argv[2], []
-            if len(argv) > 4:
-                pairs.append((argv[3], argv[4]))
+            root, pairs = argv[2], list(zip(argv[3::2], argv[4::2]))
             old = former_root(first)
             if old and old != root:
                 pairs.append((old, root))

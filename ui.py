@@ -5389,13 +5389,10 @@ def project(slug, data, age, mode, coordinator, can_act, glob, now=None, standal
                                '<a class="bouton" href="/confiance?dossier=%s">%s</a>' % (e(urllib.parse.quote(extra["root"])), _("Approve"))))
         if coordinator is None and can_act:
             out.append('<ul class="panneau coordinateur">%s</ul>' % start_form(slug, token))
-        else:
-            if coordinator is None:
-                co_last, co_kind, co_age = _("Not started"), "idle", ""
-            else:
-                co_last = coordinator.get("last") or _("No messages yet")
-                co_kind = {"busy": "run", "blocked": "wait"}.get(coordinator.get("activity"), "chat")
-                co_age = nb(since(now - coordinator["activeAt"])) if coordinator.get("activeAt") else ""
+        elif coordinator is not None:  # en lecture seule, le front ne dit rien de lui
+            co_last = coordinator.get("last") or _("No messages yet")
+            co_kind = {"busy": "run", "blocked": "wait"}.get(coordinator.get("activity"), "chat")
+            co_age = nb(since(now - coordinator["activeAt"])) if coordinator.get("activeAt") else ""
             out.append('<ul class="panneau coordinateur"><li><a class="ligne va" href="/p/%s/coordinateur">%s'
                        '<span class="ligne-titre fort">%s</span><span class="ligne-age">%s</span>%s'
                        '<span class="ligne-statut">%s</span></a></li></ul>'

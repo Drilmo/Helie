@@ -168,7 +168,9 @@ def registered_projects():
         if len(parts) >= 3 and parts[0] and os.path.isdir(parts[1]) and os.path.isdir(parts[2]):
             if parts[0] not in [p[0] for p in out]:
                 out.append((parts[0], parts[1], parts[2]))
-    return out
+    # A project listed twice (installed under two names, one after the other): only the coordination it uses counts.
+    used = {p[2]: saved_settings(p[2]).get("COORD_DIR") for p in out}
+    return [p for p in out if p[1] == used[p[2]] or not any(q[2] == p[2] and q[1] == used[p[2]] for q in out)]
 
 
 def messages_on_their_way(projects):

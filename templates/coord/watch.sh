@@ -61,7 +61,7 @@ agent_loaded() {
 # L'inscription existante lance-t-elle bien CE projet ? On ne touche jamais à celle d'un autre.
 agent_ours() {
   if svc_ok; then svc_ours "$UNIT" "$ROOT/coord/watch.sh"; return; fi
-  [ -f "$PLIST" ] && grep -q -F "$ROOT/coord/watch.sh" "$PLIST"
+  [ -f "$PLIST" ] && grep -q -F "$(printf '%s' "$ROOT" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g')/coord/watch.sh" "$PLIST"
 }
 agent_foreign() {
   if svc_ok; then svc_known "$UNIT" && ! agent_ours; return; fi
@@ -117,10 +117,21 @@ except OSError:
 os.execv("/bin/bash", ["/bin/bash"] + sys.argv[1:])' "$ROOT/coord/watch.sh" run >> "$LOG" 2>&1 9>&- &
 }
 
+# Les boucles de ce dossier, trouvées par leur commande : dans une copie, watch.pid peut désigner celle de l'original.
+own_loops() {
+  LC_ALL=en_US.UTF-8 ps -axww -o pid= -o command= 2>/dev/null | while read -r pid cmd; do
+    case "$cmd" in *" $ROOT/coord/watch.sh run") printf '%s\n' "$pid" ;; esac
+  done
+}
+
+COPY=""
 if [ "${1:-start}" != "status" ]; then
   # Copie d'un projet installé, pas encore réinstallée ici : elle écrirait dans la coordination de l'original.
   OWNER="$(cat "$COORD_DIR/PROJECT_ROOT" 2>/dev/null || true)"
   if [ -n "$OWNER" ] && ! [ "$OWNER" -ef "$ROOT" ] && grep -q -x -F "COORD_DIR='$COORD_DIR'" "$OWNER/coord/config.env" 2>/dev/null; then
+    COPY=1
+  fi
+  if [ -n "$COPY" ] && [ "${1:-start}" != "stop" ]; then  # « stop » n'arrête que ce qui est à ce dossier
     t "This folder is a copy of another project (%s) and still uses its coordination. Run helie init here first: it gives this one its own." "$OWNER" >&2
     exit 1
   fi
@@ -231,8 +242,15 @@ case "${1:-start}" in
         rm -f "$PLIST"
       fi
     fi
-    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
-    rm -f "$PIDFILE"
+    if running; then
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      rm -f "$PIDFILE"
+    elif [ -z "$COPY" ]; then
+      rm -f "$PIDFILE"
+    fi
+    if [ -n "$COPY" ]; then
+      for pid in $(own_loops); do WAS=1; kill "$pid" 2>/dev/null || true; done
+    fi
     if [ "$WAS" = "1" ]; then t "Supervisor stopped. It will not restart on its own."; else t "The supervisor was not running."; fi
     ;;
   status)

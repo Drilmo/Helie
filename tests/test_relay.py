@@ -4,6 +4,7 @@ Aucun appel à claude, gh ni au réseau : tout ce que front.py va chercher hors 
 import importlib.util
 import json
 import os
+import shutil
 
 os.environ["HELIE_LANG"] = "fr"  # ces tests lisent le français ; test_i18n vérifie l'anglais
 import tempfile
@@ -56,7 +57,7 @@ class Base(unittest.TestCase):
         patches = [
             mock.patch.object(F, "projects", lambda: [(SLUG, self.coord)]),
             mock.patch.object(F, "project_roots", lambda: {SLUG: self.root}),
-            mock.patch.object(F, "coordinator_session", lambda root, force=False: {"sessionId": "coord"}),
+            mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: {"sessionId": "coord"}),
             mock.patch.object(F, "activity_of", lambda s: self.act),
             mock.patch.object(F, "config_line", lambda root, key: self.watch if key == "PR_WATCH" else ""),
             mock.patch.object(F, "asks_of", lambda slug: {}),
@@ -118,9 +119,9 @@ class Base(unittest.TestCase):
 class TestCoordinateurBloque(Base):
     """Le coordinateur arrêté sur une question ou une autorisation t'attend autant qu'un enfant."""
 
-    def waits(self, session, live=None):
-        self.overview(kid(group="En cours", mergeError=None))
-        with mock.patch.object(F, "coordinator_session", lambda root, force=False: session), \
+    def waits(self, session, live=None, **child):
+        self.overview(kid(**dict({"group": "En cours", "mergeError": None}, **child)))
+        with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: session), \
                 mock.patch.object(F, "asks_of", lambda slug: live or {}):
             items = [i for i in F.waiting_items() if "/coordinateur/" in i["key"]]
             glob = F.global_info()
@@ -135,7 +136,9 @@ class TestCoordinateurBloque(Base):
         for session, live, key, said, told in (
                 (base, None, "p/coordinateur/attend", "Le coordinateur attend ta réponse", "attend ta réponse"),
                 (dict(base, pid=None, status=None), None, "p/coordinateur/attend", "Le coordinateur attend ta réponse", "attend ta réponse"),
-                (dict(base, status="waiting", waitingFor="permission prompt"), None, "p/coordinateur/attend",
+                (dict(base, status="waiting", waitingFor="input needed"), None, "p/coordinateur/attend",
+                 "Le coordinateur attend ta réponse", "attend ta réponse"),
+                (dict(base, status="waiting", waitingFor="permission prompt"), None, "p/coordinateur/permission",
                  "Le coordinateur attend ton autorisation", "attend une autorisation"),
                 (base, ask, "p/coordinateur/autorisation", "Le coordinateur demande", "attend une autorisation")):
             self.act = "blocked"
@@ -154,11 +157,63 @@ class TestCoordinateurBloque(Base):
             self.assertEqual((items, glob["waiting"]), ([], 0), act)
             self.assertNotIn("panneau urgent", home)
 
+    def test_une_seule_attente_quand_il_te_laisse_un_enfant(self):
+        self.act = "blocked"
+        base = {"sessionId": "coord", "kind": "background", "state": "blocked", "pid": 1, "status": "idle"}
+        items, glob, _home = self.waits(base, group="En attente de toi", relayBack=True)
+        self.assertEqual((items, glob["waiting"]), ([], 1))
+        items, glob, _home = self.waits(dict(base, waitingFor="permission prompt"), group="En attente de toi", relayBack=True)
+        self.assertEqual(([i["key"] for i in items], glob["waiting"]), (["p/coordinateur/permission"], 2))
+
+    def test_la_demande_d_une_autre_session_ne_le_cache_pas(self):
+        self.act = "blocked"
+        ask = {"neuve": [{"id": "0" * 8, "session_id": "neuve", "tool_name": "Bash", "tool_input": {"command": "ls"}}]}
+        items, glob, _home = self.waits({"sessionId": "coord", "state": "blocked", "pid": 1, "status": "idle"}, ask)
+        self.assertEqual([i["key"] for i in items], ["p/coordinateur/attend", "p/coordinateur/autorisation"])
+        self.assertEqual(glob["waiting"], 2)
+
     def test_projet_en_pause(self):
         self.act = "blocked"
         with open(os.path.join(self.coord, "PAUSED"), "w", encoding="utf-8"):
             pass
         self.assertEqual(self.waits({"sessionId": "coord", "state": "blocked"})[0], [])
+
+
+class TestListeDesSessions(unittest.TestCase):
+    """La liste des sessions quand « claude agents » échoue, et pour ce que toutes les pages montrent."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="helie-sessions-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.now, self.answers, self.calls = 1000.0, [], 0
+        for p in (mock.patch.object(F, "_SESS", {"t": 0.0, "data": []}),
+                  mock.patch.object(F, "SESSIONS_KEPT", os.path.join(self.tmp, "sessions.json")),
+                  mock.patch.object(F, "claude", self.claude), mock.patch.object(F.time, "time", lambda: self.now)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def claude(self, args, **kw):
+        self.calls += 1
+        return self.answers.pop(0)
+
+    def test_un_echec_garde_la_derniere_liste(self):
+        self.answers = [(0, '[{"name": "a"}]'), (124, "timed out"), (1, ""), (0, "[]"), (1, "")]
+        self.assertEqual(F.read_sessions(), [{"name": "a"}])
+        self.now += 300
+        self.assertEqual(F.read_sessions(), [{"name": "a"}])
+        self.now += 400  # en panne depuis plus de dix minutes : on ne sait plus
+        self.assertEqual(F.read_sessions(), [])
+        self.assertEqual((F.read_sessions(), F.read_sessions()), ([], []))
+
+    def test_wait_false_n_attend_jamais_la_commande(self):
+        self.answers = [(0, '[{"name": "a"}]')]
+        self.assertEqual((F.sessions(wait=False), self.calls), ([], 0))
+        F.sessions()
+        self.now += 3600
+        F._SESS_WANT.clear()
+        self.assertEqual((F.sessions(wait=False), self.calls), ([{"name": "a"}], 1))
+        self.assertTrue(F._SESS_WANT.is_set())  # la relecture est demandée
+        F._SESS_WANT.clear()
 
 
 class TestRelais(Base):
