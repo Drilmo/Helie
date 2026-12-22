@@ -126,6 +126,17 @@ class Projects(unittest.TestCase):
         self.assertIn('href="/p/p0/"', home(projects=many, can_act=False))  # le fil du coordinateur n'est montré qu'à toi
         self.assertNotIn("/coordinateur", home(projects=many, can_act=False))
 
+    def test_broken_coordinators(self):
+        kidless = dict(PROJECTS[0], data={"children": []})
+        one = home(projects=[dict(kidless, coordinator="failed")])
+        self.assertIn("1&nbsp;coordinateur s&#x27;est arrêté sur une erreur.", one)
+        self.assertIn(", arrêté sur une erreur</span>", re.search(r'<ul class="panneau urgent">(.*?)</ul>', one).group(1))
+        self.assertIn('<span class="c-ambre">coordinateur arrêté sur une erreur</span>', one)
+        self.assertNotIn("attend ta réponse", one)
+        two = [dict(kidless, slug="p%d" % n, coordinator="failed") for n in range(2)]
+        self.assertIn("2&nbsp;coordinateurs se sont arrêtés sur une erreur.", home(projects=two))
+        self.assertIn("2&nbsp;coordinateurs attendent ta réponse.", home(projects=[two[0], dict(two[1], coordinator="answer")]))
+
     def test_escaped(self):
         bad = [{"slug": "<b>x</b>", "mode": "<i>m</i>", "age": 0, "quiet": 5,
                 "data": {"children": [child("<s>", "En attente de toi", "<script>t</script>")]}}]
