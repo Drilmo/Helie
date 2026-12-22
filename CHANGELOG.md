@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
 ### Fixed
 
 - A coordinator whose session stopped on an error (an API error, repeated crashes) now shows in what is waiting for you,
@@ -207,6 +209,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.3.1]: https://github.com/Drilmo/Helie/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Drilmo/Helie/releases/tag/v0.3.0
 [0.2.5]: https://github.com/Drilmo/Helie/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Drilmo/Helie/releases/tag/v0.2.4
