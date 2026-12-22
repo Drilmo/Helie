@@ -770,9 +770,12 @@ def group_of(c):  # i18n-ok : les groupes rendus sont des identifiants d'overvie
     if c.get("paused") and state not in ("working", "blocked", "failed") and not c.get("ask"):
         return "En pause"
     # Il attend la fusion d'autres PR (fichier WAIT) : le superviseur les suit, puis le coordinateur le relance.
-    if c.get("waits") in ("pending", "merged") and state not in ("working", "failed") and not c.get("ask"):
+    waits = c.get("waits")
+    if c.get("yours"):  # arrêté par toi : ni la fusion attendue ni son échec ne le font relancer par le coordinateur
+        state, waits = "stopped", None
+    if waits in ("pending", "merged") and state not in ("working", "failed") and not c.get("ask"):
         return "Attend une autre PR"  # i18n-ok : identifiant
-    if c.get("waits") in ("closed", "late") and state != "working":  # la suite n'est plus toute tracée : à toi de voir
+    if waits in ("closed", "late") and state != "working":  # la suite n'est plus toute tracée : à toi de voir
         return "En attente de toi"  # i18n-ok : identifiant
     if state in ("blocked", "failed") or c.get("ask"):
         return "En attente de toi"  # i18n-ok : identifiant
@@ -1271,6 +1274,17 @@ def main():
         except OSError:
             pass
 
+        # Marque « arrêté par toi » (posée par le front, lue par coord/resume-child.sh --all) : elle tombe dès qu'il est
+        # reparti. Une minute de marge : la liste des sessions de ce passage peut dater d'avant l'arrêt. Une session en
+        # échec que tu arrêtes reste « en échec » : la marque y vaut aussi.
+        by_hand = os.path.join(d, "STOPPED")
+        try:
+            if cli_ok and s and child["state"] not in ("stopped", "failed") and now - os.path.getmtime(by_hand) > 60:
+                os.remove(by_hand)
+        except OSError:
+            pass
+        child["yours"] = child["state"] in ("stopped", "failed") and not child["paused"] and os.path.exists(by_hand)
+
         # Les PR qu'il attend avant de reprendre. pending : l'une n'est pas encore fusionnée ; merged : toutes le sont,
         # le coordinateur doit le relancer ; closed : l'une a été fermée sans fusion, il faut décider de la suite ;
         # late : fusionnées depuis plus de WAIT_GRACE sans qu'il ait repris, c'est de nouveau à toi de voir.
@@ -1362,7 +1376,7 @@ def main():
 
         sig = {"state": child["state"], "pr_state": (pr or {}).get("state"), "checks": (pr or {}).get("checks"),
                "review": (pr or {}).get("review"), "comments": (pr or {}).get("comments") or 0,
-               "clean_refused": refused, "ask": bool(child.get("ask")), "merge_error": bool(child.get("mergeError")),
+               "yours": child["yours"], "clean_refused": refused, "ask": bool(child.get("ask")), "merge_error": bool(child.get("mergeError")),
                "waits": child.get("waits"), "waits_at": child.get("waitsAt")}
         if child["paused"]:
             # En pause, rien ne doit lui être demandé (CI, relecture, commentaires, PR attendues) : ces changements ne
@@ -1387,7 +1401,10 @@ def main():
                            % ("%d min" % quiet if quiet < 120 else hours_minutes(*divmod(quiet, 60)))))
         sigs[name] = sig
         awaited = " ".join(w["url"] for w in child.get("waitsOn") or [])
-        if (cli_ok and sig["state"] != before.get("state") and sig["state"] in ("blocked", "failed", "stopped", "done")
+        yours = _("stopped from the front: not to be resumed unless asked") if child["yours"] else ""
+        if yours and cli_ok and not (before.get("yours") and sig["state"] == before.get("state")):
+            events.append((name, "stopped", yours))  # même sans changement d'état : une session en échec le reste
+        elif (cli_ok and sig["state"] != before.get("state") and sig["state"] in ("blocked", "failed", "stopped", "done")
                 and not hushed):
             if child["group"] == "Attend une autre PR":  # i18n-ok : groupe ; il l'a dit au coordinateur : rien à faire avant la fusion
                 events.append((name, "waiting", awaited))
@@ -1401,10 +1418,11 @@ def main():
             else:
                 events.append((name, sig["state"], child.get("waitingFor") or ""))
         if sig["waits"] == "merged" and before.get("waits") != "merged":
-            events.append((name, "waits_merged", _("awaited PRs merged, the child can resume its task: %s") % awaited))
+            events.append((name, "waits_merged", "%s (%s)" % (_("awaited PRs merged: %s") % awaited, yours) if yours else
+                           _("awaited PRs merged, the child can resume its task: %s") % awaited))
         if sig["waits"] == "late" and before.get("waits") != "late":
             events.append((name, "waits_late", _("awaited PRs merged %d min ago, the child has not resumed: %s")
-                           % (WAIT_GRACE // 60, awaited)))
+                           % (WAIT_GRACE // 60, awaited) + (" (%s)" % yours if yours else "")))
         if sig["waits"] == "closed" and before.get("waits") != "closed":
             events.append((name, "waits_closed", _("awaited PR closed without merging: %s") % " ".join(
                 w["url"] for w in child.get("waitsOn") or [] if w["state"] == "CLOSED")))

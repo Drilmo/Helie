@@ -95,11 +95,11 @@ for s in data:
     if best is None or (s.get("startedAt") or 0) > (best.get("startedAt") or 0):
         best = s
 if best:
-    print(best.get("id"), best.get("sessionId") or "-", "ouvert" if best.get("pid") else "endormi", best.get("state") or "-")
+    print(best.get("id"), best.get("sessionId") or "-", "ouvert" if best.get("pid") else "endormi", best.get("state") or "-", best.get("pid") or "-")
 ' "$NAME" "$ROOT" || true)"
 
 if [ -n "$FOUND" ]; then
-  read -r ID SID STATE ENDED <<EOF
+  read -r ID SID STATE ENDED PID <<EOF
 $FOUND
 EOF
   if [ "$RELAUNCH" = "1" ]; then
@@ -139,7 +139,11 @@ EOF
     else
       if [ "$STATE" = "ouvert" ]; then
         claude stop "$ID" >/dev/null 2>&1 || true
-        sleep 2
+        # Tant que son processus n'est pas fini, le message partirait dans une copie. Huit secondes au plus.
+        for _ in 1 2 3 4 5 6 7 8; do
+          sleep 1
+          kill -0 "$PID" 2>/dev/null || break
+        done
       fi
       MSG="${1:-}"
       if [ -z "$MSG" ]; then

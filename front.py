@@ -1765,13 +1765,18 @@ def stopped_on_error(s):
 def broke_down(s, coord):
     """Vrai si le coordinateur s'est arrêté sur une erreur et qu'aucun message en route ne va le relancer.
     Projet en pause : faux, sa reprise attend que tu lèves la pause."""
-    if not stopped_on_error(s):
-        return False
-    return not (os.path.exists(os.path.join(coord, "PAUSED")) or box_inflight(coord, "coordinateur")
-                or any(r["state"] == "queued" for r in outbox(coord).get("coordinateur") or []))
+    return (stopped_on_error(s) and not os.path.exists(os.path.join(coord, "PAUSED"))
+            and not on_its_way(coord, "coordinateur"))
 
 
-# Rouvrir une session en échec (claude respawn) efface l'échec sans la remettre au travail : il lui faut un message.
+def on_its_way(coord, who):
+    """Vrai si un message attend dans la file de cette session, part, ou vient de partir : elle va s'y mettre."""
+    return box_inflight(coord, who) or any(r["state"] == "queued" for r in outbox(coord).get(who) or [])
+
+
+# Rouvrir une session arrêtée ou en échec (claude respawn) ne la remet pas au travail, et efface l'échec : il lui faut un
+# message. TASK_TEXT est le même mot pour mot que dans coord/resume-child.sh.
+TASK_TEXT = N_("Your session had stopped before the end: pick your task back up where you left off. If a workflow was interrupted, resume it the way your instructions say for an interruption: the steps already done are not redone. If your task was already finished, do nothing.")
 BROKE_TEXT = N_("Your session stopped on an error. Check where the project stands, then pick your work back up where you left off.")
 
 
@@ -1788,6 +1793,11 @@ def resume_coordinator(root, coord):
     if not broke_down(s, coord):
         return True, ""  # un message est déjà en route : un second appui n'en ajoute pas un autre
     return say(root, coord, "coordinateur", _(BROKE_TEXT))  # i18n-ok : BROKE_TEXT vient de N_()
+
+
+def is_wake(text):
+    """Ce texte est-il un message du front qui remet au travail une session arrêtée ? Projet en pause : il attend."""
+    return is_resume(text) or text in (TASK_TEXT, BROKE_TEXT, _(TASK_TEXT), _(BROKE_TEXT))  # i18n-ok : textes venus de N_()
 
 
 def told_by_child(coord, s, data):
@@ -2044,7 +2054,7 @@ def deliver_batch(coord, root, who, s):
         for r in rows:
             if r["state"] != "queued":
                 continue
-            if held and is_resume(r["text"]):  # relancé, puis le projet a été remis en pause avant la remise
+            if held and is_wake(r["text"]):  # relancé, puis le projet a été remis en pause avant la remise
                 r.update(state="failed", why=_("The project is paused again: resume it when the pause is lifted."))
                 continue
             if command_word(r["text"]) in COMMANDS_REFUSED:
@@ -2071,6 +2081,7 @@ def deliver_batch(coord, root, who, s):
             return "\n\n".join(r["text"] for r in rows if r["id"] in taken)
         return box_edit(coord, who, change)
 
+    began = time.time()
     try:
         ok, why = deliver(root, s, final_text)
     except Exception as exc:  # la remise n'a pas pu se faire : le message le dit, rien n'est perdu
@@ -2089,6 +2100,8 @@ def deliver_batch(coord, root, who, s):
             else:
                 r.update(state="failed", why=why)
     box_edit(coord, who, settle)
+    if ok and taken and who != "coordinateur":
+        clear_stopped(coord, who, began)
     for key, at in list(_BOX_DONE.items()):
         if now - at > 3600:
             _BOX_DONE.pop(key, None)
@@ -2115,6 +2128,12 @@ def deliver_pending():
             fresh = time.time()
         s = find()
         act = activity_of(s)
+        if act == "none" and now - (_SESS.get("lost") or 0) < 600:
+            continue  # liste illisible pour l'instant : la session n'a pas disparu, le message attend le passage suivant
+        if act in ("busy", "blocked") or (s or {}).get("state") == "done":
+            drop_wake(coord, who)  # reparti ou fini entre-temps : le remettre au travail lui ferait refaire, ou perdre, un tour
+        if being_revived(s):
+            continue
         if act in ("none", "terminal"):
             why = _("There is no session left to write to.") if act == "none" else STATUS_TEXT["terminal"]
             box_edit(coord, who, lambda rs: [r.update(state="failed", why=why) for r in rs if r["state"] == "queued"])
@@ -2122,6 +2141,33 @@ def deliver_pending():
         if act == "busy" and not stalled_child(coord, who):  # figé, il n'a pas de tour à finir : le message le relance
             continue
         deliver_batch(coord, root, who, s)
+
+
+def drop_wake(coord, who, resume=False):
+    """Retire de la file les messages qui devaient remettre au travail une session arrêtée ou en échec. Celui d'un enfant
+    en pause (il lève sa pause, et attend la fin de son tour) ne part qu'avec resume : tu viens d'arrêter cet enfant."""
+    def useless(r):
+        return r["state"] == "queued" and is_wake(r["text"]) and (resume or not is_resume(r["text"]))
+    if any(useless(r) for r in outbox(coord).get(who) or []):
+        box_edit(coord, who, lambda rows: rows.__setitem__(slice(None), [r for r in rows if not useless(r)]))
+
+
+_REVIVED = {}  # conversation -> (depuis quand, vue la dernière fois quand) « working » sans processus
+
+
+def being_revived(s):
+    """Vrai si Claude Code est sans doute en train de relancer cette session, morte en plein travail (une dizaine de
+    secondes) : un message en ferait naître une seconde. Après trente secondes, elle ne reviendra pas d'elle-même."""
+    sid = (s or {}).get("sessionId")
+    if not sid or s.get("state") != "working" or s.get("pid"):
+        _REVIVED.pop(sid, None)
+        return False
+    now = time.time()
+    since, seen = _REVIVED.get(sid) or (now, now)
+    if now - seen > 60:  # une mort d'avant : tant qu'un message attend, on repasse ici toutes les cinq secondes
+        since = now
+    _REVIVED[sid] = (since, now)
+    return now - since < 30
 
 
 def outbox_worker():
@@ -2359,7 +2405,7 @@ def cancel_message(slug, root, coord, who, send_id, gesture):
         def retry(rows):
             for r in rows:
                 if r["id"] == send_id and r["state"] == "failed":
-                    if held and is_resume(r["text"]):
+                    if held and is_wake(r["text"]):
                         return "held"
                     r.update(state="queued", why="", at=time.time())
                     return r
@@ -2405,7 +2451,7 @@ def cancel_message(slug, root, coord, who, send_id, gesture):
     rows = outbox(coord).get(who) or []
     if any(r["state"] == "sending" for r in rows):
         return False, _("It is receiving a message right now: wait two seconds, then interrupt it."), ""
-    ok, why = stop_session(root, who)
+    ok, why = stop_by_hand(root, coord, who)
     if not ok:
         return False, why, ""
     _STOPPED[(slug, who)] = time.time()
@@ -2564,13 +2610,7 @@ def resume_paused(root, coord, name):
             f.write("front\n")
     except OSError as err:
         return False, _("%s: %s") % (name, err)
-    want = project_mode(root) or "auto"
-    if child_mode(coord, name, want) != want:
-        rc, out = run_script(["bash", os.path.join(root, "coord", "relaunch-child.sh"), name, "--paused"], root, timeout=120)
-        sessions(force=True)
-        ok, why = rc == 0, " ".join(scrub(out).split())[-200:] or _("the restart in the new mode failed.")
-    else:
-        ok, why, _id = post_message(root, coord, name, _(RESUME_TEXT))  # i18n-ok : RESUME_TEXT vient de N_()
+    ok, why = write_or_copy(root, coord, name, _(RESUME_TEXT), "--paused")  # i18n-ok : RESUME_TEXT vient de N_()
     if not ok:
         try:
             os.remove(asked)
@@ -2580,22 +2620,80 @@ def resume_paused(root, coord, name):
     return True, ""
 
 
+def write_or_copy(root, coord, name, text, *copy_args):
+    """Remet un enfant au travail par ce message. Si le mode du projet a changé depuis son lancement, un message le ferait
+    reprendre dans l'ancien : une copie de sa session repart dans le nouveau, avec un message à elle
+    (coord/relaunch-child.sh). Renvoie (réussi, explication)."""
+    want = project_mode(root) or "auto"
+    if child_mode(coord, name, want) == want:
+        return say(root, coord, name, text)
+    with _COPY_LOCK:
+        if (coord, name) in _COPYING:
+            return True, ""  # un autre appui la lance déjà : une seconde copie travaillerait dans le même dossier
+        _COPYING.add((coord, name))
+    try:
+        rc, out = run_script(["bash", os.path.join(root, "coord", "relaunch-child.sh"), name, *copy_args], root, timeout=120)
+        sessions(force=True)
+    finally:
+        with _COPY_LOCK:
+            _COPYING.discard((coord, name))
+    return rc == 0, " ".join(scrub(out).split())[-200:] or _("the restart in the new mode failed.")
+
+
+_COPYING, _COPY_LOCK = set(), threading.Lock()
+
+
+def resume_child(root, coord, name, force=True):
+    """Relance un enfant qui n'est pas en pause. Arrêté ou en échec avant d'avoir fini, il reçoit un message qui le remet
+    au travail ; sinon (il avait fini, ou son processus s'est endormi), coord/resume-child.sh rouvre seulement sa session.
+    Renvoie (réussi, explication)."""
+    s = find_session(root, name, force=force)
+    if s is None and _SESS.get("lost"):
+        return False, _("The list of sessions could not be read just now: try again in a moment.")
+    unfinished = (s or {}).get("state") == "stopped" and not os.path.exists(os.path.join(coord, "children", name, "DONE"))
+    if not (stopped_on_error(s) or unfinished and activity_of(s) in ("idle", "asleep")):
+        launch(["bash", os.path.join(root, "coord", "resume-child.sh"), name], root)
+        time.sleep(3)
+        sessions(force=True)
+        return True, ""
+    if on_its_way(coord, name):
+        return True, ""  # un second appui n'écrit pas deux fois
+    return write_or_copy(root, coord, name, _(TASK_TEXT))  # i18n-ok : TASK_TEXT vient de N_()
+
+
 def relaunch_children(slug, root, coord, data):
-    """« Relancer les enfants » : les arrêtés repartent par resume-child.sh --all (qui laisse les enfants en pause), les
-    enfants en pause reçoivent le message de reprise. Renvoie (noms relancés, raisons des échecs)."""
-    stopped = stopped_children(coord, data)
-    paused = paused_children(root, coord, data)
-    if stopped:
-        launch(["bash", os.path.join(root, "coord", "resume-child.sh"), "--all"], root)
-    done, failures = [], []
+    """« Relancer les enfants » : les arrêtés et les enfants en pause reçoivent chacun le message qui les remet au travail.
+    Renvoie (noms relancés, raisons des échecs)."""
+    at, what, names, *_rest = _ACTED.get(slug) or (0, "", ())
+    done = list(names) if what == "relance" and time.time() - at < ACTED_KEEP else []  # déjà demandés, d'une autre page
+    failures = []
+    paused = [n for n in paused_children(root, coord, data) if n not in done]
+    stopped = [n for n in stopped_children(coord, data) if n not in done]
+    _ACTED[slug] = (time.time(), "relance", done + paused + stopped, [])  # dit tout de suite : une copie prend des secondes
+    held = lambda: os.path.exists(os.path.join(coord, "PAUSED"))  # la pause peut tomber pendant la boucle
     for name in paused:
+        if held():
+            break
         ok, why = resume_paused(root, coord, name)
         if ok:
             done.append(name)
         else:
             failures.append(why)
-    _ACTED[slug] = (time.time(), "relance", done + stopped, failures)
-    return done + stopped, failures
+    if stopped:
+        sessions(force=True)  # une lecture pour tous
+    for name in stopped:
+        if held():
+            break
+        if (find_session(root, name) or {}).get("state") in ("working", "blocked", "done"):
+            done.append(name)  # reparti entre-temps : la vue d'ensemble a jusqu'à une minute de retard
+            continue
+        ok, why = resume_child(root, coord, name, force=False)
+        if ok:
+            done.append(name)
+        else:
+            failures.append(_("%s: %s") % (name, why))
+    _ACTED[slug] = (time.time(), "relance", done, failures)
+    return done, failures
 
 
 def with_live(slug, coord, data):
@@ -2639,6 +2737,41 @@ def stop_session(root, who):
     if rc != 0:
         return False, _("The stop did not complete: ") + " ".join(scrub(out).split())[:200]
     return True, _("Session stopped.")
+
+
+def stop_by_hand(root, coord, who):
+    """Comme stop_session, quand c'est toi qui arrêtes un enfant : sa marque STOPPED le dit au suivi (donc au coordinateur)
+    et à coord/resume-child.sh --all, pour que rien ne le relance à ta place. Elle tombe dès qu'il repart."""
+    if who == "coordinateur":
+        return stop_session(root, who)
+    mark = os.path.join(coord, "children", who, "STOPPED")
+    had = os.path.exists(mark)
+    try:  # avant l'arrêt : un passage du suivi peut tomber juste après
+        open(mark, "w").close()
+        os.utime(mark)
+    except OSError:
+        pass
+    ok, why = stop_session(root, who)
+    if not ok and not had and (find_session(root, who) or {}).get("pid"):
+        clear_stopped(coord, who)  # l'arrêt a raté, il travaille encore
+        return ok, why
+    # Arrêté, ou déjà arrêté (une page en retard, un second appui) : dans les deux cas, tu ne veux pas qu'il reparte.
+    drop_wake(coord, who, resume=True)
+    try:  # en pause, sa reprise n'est plus demandée : le front la propose de nouveau
+        os.remove(os.path.join(coord, "children", who, "RESUMING"))
+    except OSError:
+        pass
+    return ok, why
+
+
+def clear_stopped(coord, name, before=None):
+    """Retire la marque « arrêté par toi », sauf si elle a été posée après before : tu viens de l'arrêter de nouveau."""
+    mark = os.path.join(coord, "children", name, "STOPPED")
+    try:
+        if before is None or os.path.getmtime(mark) <= before:
+            os.remove(mark)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -4453,6 +4586,7 @@ EVENT_WORDS = Texts({"merged": N_("PR merged"), "cleaned": N_("session tidied aw
                      "stalled": N_("no longer moving"), "waiting": N_("waiting for another PR"),
                      "waits_merged": N_("awaited PRs merged"), "waits_late": N_("not resumed after the merge"),
                      "waits_closed": N_("awaited PR closed"), "paused": N_("paused"), "resume_due": N_("to resume"),
+                     "resume_incomplete": N_("children left to resume"),
                      "rappel": N_("reminder to the coordinator")})  # clés : événements d'events.log (identifiants)
 EVENT_SETTLE = 20    # secondes laissées au dernier événement pour que ceux du même passage arrivent avec lui
 EVENT_GAP = 120      # au plus une remise toutes les deux minutes par projet
@@ -5334,6 +5468,7 @@ def child_reason(child, has_asks, slug=""):
     if not child or has_asks:
         return None
     group, pr = child.get("group"), child.get("pr") or {}
+    again = {"relaunch": True, "by_message": True} if child.get("state") == "failed" else {}
     link = {"url": pr["url"], "number": pr.get("number")} if str(pr.get("url") or "").startswith("https://") else None
     if group == "Prêt pour relecture":  # i18n-ok : identifiant (groupe d'overview.json)
         return {"text": _("Its PR is waiting for your review."), "pr": link}
@@ -5349,15 +5484,15 @@ def child_reason(child, has_asks, slug=""):
     if child.get("relayBack") and child.get("relayWhy"):  # il te laisse cet enfant et dit ce qu'il attend de toi
         return {"text": _("The coordinator is leaving it to you (%s): %s") % (_(ui.RELAY_WHY.get(child.get("relay"), N_("to check"))),  # i18n-ok : libellé de ui, traduit à l'usage (N_ dans ui)
                                                                     child["relayWhy"]),
-                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None}
+                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None, **again}
     if child.get("relayBack") and child.get("relayFrom") == "rappel":
         return {"text": _("%s: no follow-up from the coordinator, even after a reminder. Its thread says where it stands.")
                         % _(ui.RELAY_CAUSE.get(child.get("relay"), N_("To check"))),  # i18n-ok : libellé de ui, traduit à l'usage (N_ dans ui)
-                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None}
+                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None, **again}
     if group == "En attente de toi" and child.get("mergeError"):  # i18n-ok : identifiant (groupe d'overview.json)
         return {"text": _("Merging its PR was refused: %s") % str(child["mergeError"])[:300], "pr": link}
     if group == "En attente de toi" and child.get("state") == "failed":  # i18n-ok : identifiant (groupe d'overview.json)
-        return {"text": _("It failed. Its last message says why: write to it, or resume its session.")}
+        return {"text": _("It failed. Its last message says why: write to it, or resume its session."), **again}
     if group == "Chez le coordinateur" and child.get("relayHeld"):  # i18n-ok : identifiant (groupe d'overview.json)
         return {"text": _("%s: handed to the coordinator. It chose to wait; if it needs you, it will tell you.")
                         % _(ui.RELAY_CAUSE.get(child.get("relay"), N_("To check"))), "kind": "relay"}  # i18n-ok : libellé de ui, traduit à l'usage (N_ dans ui)
@@ -5366,7 +5501,7 @@ def child_reason(child, has_asks, slug=""):
     if child.get("relayBack"):
         return {"text": _("The coordinator did not sort it out alone (%s): its thread says what it expects from you.")
                         % _(ui.RELAY_WHY.get(child.get("relay"), N_("to check"))),  # i18n-ok : libellé de ui, traduit à l'usage (N_ dans ui)
-                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None}
+                "link": {"url": "/p/%s/coordinateur" % slug, "label": _("Open the coordinator thread")} if slug else None, **again}
     if group == "Attend une autre PR":  # i18n-ok : identifiant (groupe d'overview.json)
         what = ui.awaited(child)
         first = next((w for w in child.get("waitsOn") or [] if w.get("state") not in ("MERGED", "CLOSED")
@@ -6544,6 +6679,12 @@ def chat_view(slug, root, coord, who, show_all=False):
     asks = asks_of(slug).get(session_id, []) if session_id else []
     if who != "coordinateur":
         why = child_reason(child, bool(asks), slug)
+        if why and why.get("relaunch") and child.get("group") != "En pause":  # i18n-ok : identifiant (groupe d'overview.json)
+            if on_its_way(coord, who) or (s and s.get("state") not in ("stopped", "failed")):
+                # Déjà reparti, ou sur le point de l'être : le suivi le verra à son prochain passage.
+                why = dict(why, relaunch=False) if why.get("link") else None
+            elif os.path.exists(os.path.join(coord, "PAUSED")):
+                why = dict(why, relaunch=False)  # refusé tant que le projet est en pause
     else:
         why = {"text": _("Resume it so it picks its work back up, or write to it. Its last message may say what stopped it."),
                "relaunch": True, "by_message": True} if not asks and broke_down(s, coord) else None
@@ -6601,7 +6742,7 @@ def chat_view(slug, root, coord, who, show_all=False):
     return {"title": title, "subtitle": subtitle, "items": items,
             "rev": time.strftime("%j-") + "".join("%s%s%d" % (x["id"], x["state"], busy) for x in en_route)
                    + ("r" if receipt else "") + ("h" if halted else "") + live_sig(work, agents) + "%s-%s-%d-%s-%d-%s" % (sig, act, waiting, ".".join(a["id"] for a in asks),
-                                          len((why or {}).get("text", "")) + 1000 * bool((why or {}).get("pr")),
+                                          len((why or {}).get("text", "")) + 1000 * bool((why or {}).get("pr")) + 2000 * bool((why or {}).get("relaunch")),
                                           "%s%d" % ("".join(st["state"][0] for st in plan["steps"]), sum(len(st["text"]) for st in plan["steps"])) if plan else ""),
             "plan": plan, "work": work, "agents": agents,
             "activity": "blocked" if asks else {"asleep": "stopped", "terminal": "idle", "gone": "idle"}.get(act, act),
@@ -7899,7 +8040,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, ui.message(_("Child deleted"), why, global_info(), back="/p/%s/" % slug,
                                                       back_label=_("Back to project %s") % slug))
                 if one("action") == "arreter":
-                    ok, why = stop_session(root, who)
+                    ok, why = stop_by_hand(root, coord, who)
                     if not ok:
                         return self.refuse(why)
                 elif who == "coordinateur":
@@ -7913,9 +8054,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not ok:
                         return self.refuse(why)
                 else:
-                    launch(["bash", os.path.join(root, "coord", "resume-child.sh"), who], root)
-                    time.sleep(3)
-                    sessions(force=True)
+                    ok, why = resume_child(root, coord, who)
+                    if not ok:
+                        return self.refuse(why)
                 return self.redirect(there)
             if what == "autorisation":
                 sid, ask = one("session"), one("demande")

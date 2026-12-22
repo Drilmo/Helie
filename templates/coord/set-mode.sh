@@ -81,6 +81,7 @@ t "Project mode: %s" "$CHILD"
 # Les enfants en cours de tâche sont relancés dans le nouveau mode. Les enfants terminés le
 # seront au moment où on les réveillera (coord/resume-child.sh s'en charge).
 N=0
+LATE=0  # la liste date d'avant une relance : l'état de chacun est relu, il a pu repartir, finir ou être arrêté entre-temps
 while read -r id state status _sid name; do
   [ -n "$id" ] || continue
   if [ -e "$COORD_DIR/children/$name/PAUSED" ]; then
@@ -88,25 +89,43 @@ while read -r id state status _sid name; do
     t "- %s: paused, it will take mode %s when resumed" "$name" "$CHILD"
     continue
   fi
+  HAD="$(cat "$COORD_DIR/children/$name/MODE" 2>/dev/null || echo "?")"
+  if [ "$HAD" = "$CHILD" ]; then continue; fi
+  if [ "$LATE" = "1" ]; then
+    for _ in 1 2; do  # une lecture peut échouer
+      read -r fresh state status _sid _ < <(claude agents --json --all 2>/dev/null </dev/null |
+        python3 coord/child-sessions.py "$COORD_DIR" "$ROOT" "$name") || true
+      if [ -n "$fresh" ]; then id="$fresh"; break; fi
+    done
+    if [ -z "$state" ]; then
+      t "- %s: the relaunch failed (see coord/child-log.sh %s)" "$name" "$name"
+      continue
+    fi
+  fi
   case "$state" in
     done)
       # Terminé mais encore ouvert dans l'ancien mode : on l'endort. Il prendra le mode du projet à son réveil.
-      HAD="$(cat "$COORD_DIR/children/$name/MODE" 2>/dev/null || echo "?")"
-      if [ "$HAD" != "$CHILD" ] && [ "$status" != "-" ]; then
+      if [ "$status" != "-" ]; then
         : > "$COORD_DIR/children/$name/DONE"
-        claude stop "$id" >/dev/null 2>&1 || true
+        claude stop "$id" </dev/null >/dev/null 2>&1 || true
         t "- %s: finished, asleep; it will take mode %s when it wakes up" "$name" "$CHILD"
       fi ;;
     working|blocked|stopped|failed)
-      HAD="$(cat "$COORD_DIR/children/$name/MODE" 2>/dev/null || echo "?")"
-      if [ "$HAD" = "$CHILD" ]; then continue; fi
       if [ -e "$COORD_DIR/children/$name/DONE" ] && [ "$state" != "working" ] && [ "$state" != "blocked" ]; then continue; fi
       if [ -e "$COORD_DIR/PAUSED" ] && [ "$state" != "working" ] && [ "$state" != "blocked" ]; then continue; fi
+      if { [ "$state" = "stopped" ] && [ -s "$COORD_DIR/children/$name/WAIT" ]; } ||
+         { [ -e "$COORD_DIR/children/$name/STOPPED" ] && { [ "$state" = "stopped" ] || [ "$state" = "failed" ]; }; }; then
+        # Arrêté par toi depuis le front, ou en attente d'une autre PR : il ne repart pas pour un changement de mode.
+        t "- %s: stopped, it will take mode %s when resumed" "$name" "$CHILD"
+        continue
+      fi
       if [ "$state" = "working" ] && [ "$ALSO_WORKING" = "0" ]; then
         t "- %s: working, it keeps its mode (%s) until the end of its task" "$name" "$HAD"
         continue
       fi
-      if PERMISSION_MODE="$CHILD" coord/relaunch-child.sh "$name" >/dev/null 2>&1; then
+      LATE=1
+      # </dev/null : la liste des enfants est lue sur l'entrée de la boucle, claude l'avalerait.
+      if PERMISSION_MODE="$CHILD" coord/relaunch-child.sh "$name" </dev/null >/dev/null 2>&1; then
         t "- %s: relaunched in mode %s" "$name" "$CHILD"
         N=$((N + 1))
       else

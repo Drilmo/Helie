@@ -5993,7 +5993,8 @@ def mode(slug, current, token, glob, result=None):
     out = [header("/p/%s/" % slug, _("Back to project %s") % slug, _("Permission mode")),
            '<p class="intro">%s</p>'
            % _("Claude Code does not change the mode of a session that is already running. The new mode applies to the next "
-               "children and to those that are blocked or stopped, resumed right away in a copy of their session. "
+               "children and to those that are blocked or stopped, resumed right away in a copy of their session, except those "
+               "you stopped yourself or that are waiting for another PR. "
                "The coordinator picks it up when you restart it, from the project settings.")]
     if result is not None:
         ok, lines = result
@@ -7565,8 +7566,8 @@ def reason_block(slug, who, why, resumable, token):
                      _("Open PR%s") % (" %s" % e(str(why["pr"]["number"])) if why["pr"].get("number") else "")))
     elif why.get("link"):
         action = '<a class="bouton" href="%s">%s</a>' % (e(why["link"]["url"]), e(why["link"]["label"]))
-    elif why.get("relaunch") and (resumable or why.get("by_message")) and token:
-        action = post_button("/p/%s/session" % slug, _("Resume this session"), token, (("qui", who), ("action", "relancer")), "bouton")  # i18n-ok : valeurs de formulaire
+    if why.get("relaunch") and (resumable or why.get("by_message")) and token:
+        action += post_button("/p/%s/session" % slug, _("Resume this session"), token, (("qui", who), ("action", "relancer")), "bouton")  # i18n-ok : valeurs de formulaire
     return '<ul class="lignes haut">%s</ul>' % notice(why.get("kind") or "", e(why["text"]), "", action)
 
 
