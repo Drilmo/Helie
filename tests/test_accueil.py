@@ -137,6 +137,14 @@ class Projects(unittest.TestCase):
         self.assertIn("2&nbsp;coordinateurs se sont arrêtés sur une erreur.", home(projects=two))
         self.assertIn("2&nbsp;coordinateurs attendent ta réponse.", home(projects=[two[0], dict(two[1], coordinator="answer")]))
 
+    def test_expired_account_explains_a_broken_coordinator(self):
+        gone = {"tool": True, "accounts": [{"number": 1, "label": "a", "active": True, "status": "relogin_required"}]}
+        kidless = dict(PROJECTS[0], data={"children": []})
+        for waits, said in (("failed", True), ("answer", False)):  # relancé sans compte, il échouerait encore
+            h = home(acc=gone, projects=[dict(kidless, coordinator=waits)])
+            self.assertEqual("<h1>Le compte actif doit être reconnecté.</h1>" in h, said, waits)
+            self.assertIn("/coordinateur", h)
+
     def test_escaped(self):
         bad = [{"slug": "<b>x</b>", "mode": "<i>m</i>", "age": 0, "quiet": 5,
                 "data": {"children": [child("<s>", "En attente de toi", "<script>t</script>")]}}]

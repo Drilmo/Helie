@@ -1758,7 +1758,7 @@ def coordinator_waits(root, live, coord, data, wait=True):
 
 def stopped_on_error(s):
     """Vrai si cette session s'est arrêtée sur une erreur, qu'elle soit restée ouverte ou non. Claude Code relance de
-    lui-même une session morte une fois ; « failed » veut dire qu'il a renoncé."""
+    lui-même une session qui meurt ; « failed » veut dire qu'il a renoncé."""
     return (s or {}).get("state") == "failed" and activity_of(s) in ("idle", "asleep")
 
 
@@ -1779,6 +1779,8 @@ def resume_coordinator(root, coord):
     """Le bouton « Relancer cette session » du coordinateur : arrêté sur une erreur, il reçoit un message qui le remet au
     travail ; sinon sa session est seulement rouverte. Renvoie (réussi, explication)."""
     s = coordinator_session(root, force=True)
+    if s is None and _SESS.get("lost"):  # sans savoir où elle en est, la rouvrir effacerait peut-être son échec
+        return False, _("The list of sessions could not be read just now: try again in a moment.")
     if not stopped_on_error(s):
         return start_coordinator(root, "")
     if os.path.exists(os.path.join(coord, "PAUSED")):
@@ -6594,7 +6596,7 @@ def chat_view(slug, root, coord, who, show_all=False):
     if (not asks and who != "coordinateur" and act in ("blocked", "idle", "asleep")
             and child.get("group") == "Chez le coordinateur"):  # le coordinateur s'en occupe  # i18n-ok : identifiant (groupe d'overview.json)
         status, status_kind = _("Handed to the coordinator, who is handling it. Your message resumes it right away."), "relay"
-    if stopped_on_error(s) and not asks:
+    if stopped_on_error(s) and not asks and status_kind is None:  # confié au coordinateur, il n'est pas à relancer par toi
         status, status_kind = _("Its session stopped on an error. A message tries to resume it."), "stop"  # i18n-ok : genre de signe
     return {"title": title, "subtitle": subtitle, "items": items,
             "rev": time.strftime("%j-") + "".join("%s%s%d" % (x["id"], x["state"], busy) for x in en_route)

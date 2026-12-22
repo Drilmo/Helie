@@ -3334,7 +3334,7 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
             if c.get("group") == "En attente de toi":  # i18n-ok : groupe d'overview.json
                 waiting.append((p["slug"], c))
     said = headline(total, len(stuck), sum(1 for _slug, waits in stuck if waits == "failed"))
-    if expired and not stuck and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
+    if expired and all(waits == "failed" for _slug, waits in stuck) and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
         said = _("The active account must be signed in again.")
     # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule.
     out = ['<div class="etat-du-moment accueil-tete"><h1>%s</h1><p>%s</p></div>'

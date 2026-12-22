@@ -275,8 +275,23 @@ class TestCoordinateurEnEchec(Base):
         self.assertEqual((ok, F.outbox(self.coord)), (False, {}))
         self.assertIn("lève la pause", why)
         self.assertEqual(started, [])
+        with mock.patch.dict(F._SESS, {"lost": 1.0}):  # liste illisible : rien n'est rouvert à l'aveugle
+            self.assertFalse(press(None)[0])
+        self.assertEqual(started, [])
         press(dict(self.FAILED, state="stopped"))  # arrêté par toi : sa session est rouverte, comme avant
         self.assertEqual(started, [""])
+
+    def test_un_enfant_en_echec_confie_au_coordinateur(self):
+        for group, said, kind in (("Chez le coordinateur", "Transmis au coordinateur", "relay"),
+                                  ("En attente de toi", "arrêtée sur une erreur", "stop")):
+            self.act = REAL_ACTIVITY(self.OPEN)
+            data = {"children": [kid(group=group, state="failed", mergeError=None)]}
+            with mock.patch.object(F, "find_session", lambda *a, **k: self.OPEN), mock.patch.object(F, "sessions", lambda *a, **k: []), \
+                    mock.patch.object(F, "with_relay", lambda slug, d: data), \
+                    mock.patch.object(F, "thread_reader", lambda path: (None, "0")):
+                view = F.chat_view(SLUG, self.root, self.coord, "t4-a7")
+            self.assertIn(said, view["status"])
+            self.assertEqual(view["statusKind"], kind)
 
 
 class TestListeDesSessions(unittest.TestCase):
