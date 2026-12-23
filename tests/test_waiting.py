@@ -102,6 +102,18 @@ class TestDejaRepondu(Waiting):
             pass
         self.assertEqual(self.group(), "En attente de toi")
 
+    def test_arrete_par_la_pause_ou_par_toi(self):
+        for mark, group in (("PAUSED", "En pause"), ("STOPPED", "Arrêté"), (None, "En attente de toi")):
+            self.blocked()
+            self.listed(session("stopped", None, pid=None))  # sans marque (un changement de mode, une panne) : le suivi le dira
+            path = os.path.join(self.coord, "children", "t4-a7", mark or "RIEN")
+            with open(path, "w", encoding="utf-8"):
+                pass
+            self.assertEqual(self.group(), group, mark)
+            if mark == "PAUSED":
+                self.assertEqual(F.waiting_items(), [])  # la pause ne se signale pas comme un arrêt
+            os.remove(path)
+
     def test_ce_que_dit_la_liste_des_sessions(self):
         pr = {"state": "OPEN", "checks": "ok", "url": "https://x/1"}
         for live, child, group in (
@@ -112,7 +124,6 @@ class TestDejaRepondu(Waiting):
                 (session("done", "idle"), {"pr": pr, "autoMerge": True}, "En cours de fusion"),
                 (session("done", "idle"), {"pr": dict(pr, checks="échec"), "autoMerge": True}, "Prêt pour relecture"),
                 (session("done", "idle"), {"pr": pr, "mergeError": "conflit"}, "En attente de toi"),
-                (session("stopped", None, pid=None), {}, "Arrêté"),
                 (session("failed", None, pid=None), {}, "En attente de toi"),
                 (session(), {"state": "failed"}, "En cours"),
                 (session(), {"state": "done", "waits": "late"}, "En cours"),
@@ -130,11 +141,40 @@ class TestDejaRepondu(Waiting):
         F._SESS["lost"] = time.time()  # la commande échoue : on ne sait pas
         self.everywhere(1)
 
+    def talk(self, turn, ended=0):
+        """La conversation de l'enfant : son dernier message reçu à l'instant turn, la fin de son tour à ended."""
+        path = os.path.join(self._tmp.name, "fil.jsonl")
+        with open(path, "w", encoding="utf-8"):
+            pass
+        os.utime(path, (max(turn, ended), max(turn, ended)))
+        return (mock.patch.object(F, "conversation_path", lambda sid: path if sid == SID else None),
+                mock.patch.object(F, "thread_reader", lambda p: (mock.Mock(turn_at=turn, ended=ended, items=[], ends=[]) if p else None, "1")))
+
     def test_le_message_arrive_dans_la_conversation(self):
         now = os.path.getmtime(os.path.join(self.coord, "overview.json"))
         for turn, ended, group in ((now + 2, 0, "En cours"), (now + 2, now + 9, "En attente de toi"), (now - 300, 0, "En attente de toi")):
-            with mock.patch.object(F, "thread_reader", lambda path: (mock.Mock(turn_at=turn, ended=ended, asked=[turn], handled=0), "1")):
+            path, reader = self.talk(turn, ended)
+            with path, reader:
                 self.assertEqual(self.group(), group, (turn - now, ended))
+
+    def test_arrive_pendant_une_passe_longue(self):
+        """Le suivi lit les sessions au début de sa passe et n'écrit la vue qu'à la fin : 30 secondes après, ici."""
+        path = os.path.join(self.coord, "overview.json")
+        data = F.read_json(path)
+        end = os.path.getmtime(path)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict(data, updated=R.iso(end - 30)), f)
+        conv, reader = self.talk(end - 20)
+        with conv, reader:
+            self.assertEqual(self.group(), "En cours")
+
+    def test_une_nouvelle_question_reste_a_traiter(self):
+        """Il a reçu ton message, puis a posé une question sans finir son tour : la liste, plus récente, le dit bloqué."""
+        now = os.path.getmtime(os.path.join(self.coord, "overview.json"))
+        self.listed(session("blocked", "idle"), after=30)
+        path, reader = self.talk(now + 2)
+        with path, reader:
+            self.assertEqual(self.group(), "En attente de toi")
 
     def test_autorisation(self):
         self.blocked(state="working", ask=1, waitingFor="permission")
@@ -183,29 +223,31 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.lead = dict(COORD)
         self.log([R.row(now - 900, "blocked", detail="Postgres ou SQLite ?")], batches=[self.batch(0, 1, now - 890, now - 800)])
         self.toi("Postgres ou SQLite ?", now - 810)
-        self.reader = mock.Mock(turn_at=now - 890, ended=now - 800, asked=[], handled=0)
+        self.reader = mock.Mock(turn_at=now - 890, ended=now - 800, items=[], ends=[now - 800])
         p = mock.patch.object(F, "thread_reader", lambda path: (self.reader, "1"))
         p.start()
         self.addCleanup(p.stop)
 
-    def told(self, ago, handled=0, status="busy"):
-        self.reader = mock.Mock(turn_at=self.now - ago, ended=handled, asked=[self.now - ago], handled=handled)
+    def told(self, ago, handled=0, status="busy", text="oui"):
+        self.reader = mock.Mock(turn_at=self.now - ago, ended=handled, items=[{"role": "me", "text": text, "at": self.now - ago}],
+                                ends=[self.now - 800] + ([handled] if handled else []))
         self.lead = dict(COORD, state="working" if status == "busy" else "done", status=status)
 
     def test_il_te_le_laisse(self):
         self.everywhere(1)
-        self.assertEqual([i["key"] for i in F.waiting_items()], ["p/t4-a7/relais"])
+        self.assertEqual([i["key"].rsplit("/", 1)[0] for i in F.waiting_items()], ["p/t4-a7/relais"])
         self.told(850)  # ton message date d'avant : il ne répondait pas à cette question
         self.everywhere(1)
 
     def test_ta_reponse_au_coordinateur_le_retire(self):
+        key = F.waiting_items()[0]["key"]
         self.sent("coordinateur")
         self.everywhere(0)
         os.remove(F.outbox_path(self.coord))
         self.told(600)  # il y travaille encore, dix minutes après
         self.everywhere(0)
         self.assertEqual(F.waiting_items(), [])
-        self.assertEqual(F.waiting_items(held=True), [{"key": "p/t4-a7/relais", "held": True}])
+        self.assertEqual(F.waiting_items(held=True), [{"key": key, "held": True}])  # la même question ne sera pas redite
         page = F.project_page(SLUG, self.coord)
         self.assertIn("Tu as répondu au coordinateur", html.unescape(page))
 
@@ -218,16 +260,73 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.everywhere(1)
 
     def test_il_te_le_laisse_de_nouveau(self):
+        key = F.waiting_items()[0]["key"]
         self.told(600)
         self.toi("Et la version ?", self.now - 60)
         self.everywhere(1)
+        self.assertNotEqual(F.waiting_items()[0]["key"], key)  # une autre question : elle se signale à son tour
+
+    def note(self, text, ago, auto):
+        with mock.patch.object(F.time, "time", return_value=self.now - ago):
+            F.sent_note(self.coord, "coordinateur", text, auto)
+
+    def test_un_message_automatique_n_est_pas_ta_reponse(self):
+        self.note("Tâche planifiée (chaque jour) : fais le point", 601, True)
+        self.told(600, text="Tâche planifiée (chaque jour) : fais le point")
+        self.everywhere(1)
+        with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:  # le même, encore dans la file
+            json.dump({"coordinateur": [{"id": "a" * 12, "text": "fais le point", "at": self.now, "state": "queued", "auto": True}]}, f)
+        self.everywhere(1)
+
+    def test_un_message_ecrit_avant_et_remis_apres(self):
+        self.note("continue", 850, False)  # écrit avant qu'il te laisse l'enfant, remis à la fin de son tour
+        self.told(600, text="continue")
+        self.everywhere(1)
+        self.note("Postgres", 610, False)
+        self.told(600, text="continue\n\nPostgres")  # remis avec ta réponse, elle, écrite après
+        self.everywhere(0)
+
+    def test_une_tache_planifiee_apres_ta_reponse_ne_la_prolonge_pas(self):
+        self.note("Tâche planifiée", 100, True)
+        self.told(600, handled=self.now - 400)
+        self.reader.items.append({"role": "me", "text": "Tâche planifiée", "at": self.now - 100})
+        self.everywhere(1)  # son tour à lui dure encore, le tien est fini depuis longtemps
+
+    def test_ce_que_dit_le_front_est_marque(self):
+        with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: COORD):
+            F.say(self.root, self.coord, "coordinateur", "consigne")
+            F.post_message(self.root, self.coord, "coordinateur", "ma réponse")
+        self.assertEqual([(r["text"], r["auto"]) for r in F.sent_log(self.coord, "coordinateur")], [("consigne", True), ("ma réponse", False)])
+        self.assertEqual([r["auto"] for r in F.outbox(self.coord)["coordinateur"]], [True, False])
 
     def test_une_pr_qu_il_te_laisse_compte_aussi(self):
         self.watch = "on"
         self.log([R.row(self.now - 900, "ci_failed")], batches=[self.batch(0, 1, self.now - 890, self.now - 800)])
         self.blocked(group="Prêt pour relecture", state="done", waitingFor=None, pr={"state": "OPEN", "checks": "échec", "url": "https://x/1"})
         self.everywhere(1)
-        self.assertEqual([i["key"] for i in F.waiting_items()], ["p/t4-a7/relais"])
+        self.assertEqual([i["key"].rsplit("/", 1)[0] for i in F.waiting_items()], ["p/t4-a7/relais"])
+
+
+class TestListeIllisible(Waiting):
+    def test_la_derniere_bonne_liste_reste_affichee(self):
+        def read(rc, rows):
+            with mock.patch.object(F, "claude", lambda args, **kw: (rc, json.dumps(rows) if rows else "")), \
+                    mock.patch.object(F, "SESSIONS_KEPT", os.path.join(self._tmp.name, "s.json")):
+                return F.read_sessions()
+        read(0, [session()])
+        read(1, [])  # la commande échoue
+        self.assertEqual(F.sessions(wait=False), [session()])
+        self.assertEqual(F.sessions(), [])  # une action, elle, ne part jamais d'une liste périmée
+        F._SESS["lost"] = time.time() - 601
+        self.assertEqual(F.sessions(wait=False), [])
+
+    def test_les_pages_ouvertes_ne_relancent_pas_la_commande_a_chaque_lecture(self):
+        for age, wait, asked in ((5, False, False), (5, True, True), (F.SHOWN_AGE + 1, False, True)):
+            F._SESS["t"] = time.time() - age
+            F._SESS_WANT.clear()
+            F.sessions(wait=wait)
+            self.assertEqual(F._SESS_WANT.is_set(), asked, (age, wait))
+        F._SESS_WANT.clear()
 
 
 class TestMemeNombre(Waiting):
@@ -265,17 +364,16 @@ class TestMemeNombre(Waiting):
 
 
 class TestFinDuTour(unittest.TestCase):
-    def test_handled(self):
+    def test_ends(self):
         at = lambda n: "2026-12-23T09:00:%02d.000Z" % n
         user = lambda n, text: {"type": "user", "timestamp": at(n), "message": {"content": text}}
         said = lambda n, stop="end_turn": {"type": "assistant", "timestamp": at(n), "message": {
             "stop_reason": stop, "content": [{"type": "text", "text": "ok"}]}}
         reader = F.ThreadReader()
-        ended = lambda n: F.stamp_seconds(at(n))
-        for line, handled in ((user(1, "bonjour"), 0), (said(2, "tool_use"), 0), (said(3), ended(3)),
-                              (user(4, "Another Claude session sent a message"), ended(3)), (said(5), ended(3)), (user(6, "encore"), 0)):
+        for line, n in ((user(1, "bonjour"), 0), (said(2, "tool_use"), 0), (said(3), 1), (user(4, "encore"), 1), (said(5), 2)):
             reader.line(line)
-            self.assertEqual(reader.handled, handled, line)
+            self.assertEqual(len(reader.ends), n, line)
+        self.assertEqual(reader.ends, [F.stamp_seconds(at(3)), F.stamp_seconds(at(5))])
 
 
 if __name__ == "__main__":

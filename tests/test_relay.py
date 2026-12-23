@@ -359,7 +359,7 @@ class TestRelais(Base):
         self.assertEqual(c["relay"], "merge_refused")
         with mock.patch.object(F.time, "time", return_value=LIBRE + 60):
             keys = [i["key"] for i in F.waiting_items()]
-        self.assertFalse([k for k in keys if k.endswith("/relais")], keys)
+        self.assertFalse([k for k in keys if "/relais" in k], keys)
         self.assertIn("Fusion refusée : le coordinateur s&#x27;en occupe, rien à faire", F.ui.waiting_word(c))
         self.assertIn("a choisi d'attendre", F.child_reason(c, False, SLUG)["text"])
         for ev in ("failed", "blocked", "waits_late"):  # la cause ne se lit jamais comme un échec du coordinateur
@@ -373,9 +373,9 @@ class TestRelais(Base):
         self.assertNotEqual(c["group"], "Chez le coordinateur")
         self.assertEqual(c["relayWhy"], "Il me faut ton accord pour forcer la fusion <b>.")
         with mock.patch.object(F.time, "time", return_value=ENDED + 10):
-            items = [i for i in F.waiting_items() if i["key"].endswith("/relais")]
+            items = [i for i in F.waiting_items() if "/relais" in i["key"]]
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["key"], "p/t4-a7/relais")
+        self.assertRegex(items[0]["key"], "^p/t4-a7/relais/[0-9a-f]{8}$")
         self.assertIn("Il me faut ton accord pour forcer la fusion <b>.", items[0]["body"])
         html = F.ui.waiting_word(c)
         self.assertIn("&lt;b&gt;", html)

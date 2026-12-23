@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   again, a permission asked by a child the supervisor has not seen yet, and a pull request the coordinator leaves to you
   were missing from some of them.
 - The notification about a permission asked by a brand new child opens that child, not the coordinator.
+- A second question from the coordinator about the same child sends its own notification.
 
 ## [0.3.1] - 2026-12-22
 
