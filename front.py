@@ -1050,6 +1050,9 @@ class TailReader:
         self.finish()
 
 
+INTERRUPTED = "[Request interrupted by user"  # la ligne que Claude Code écrit quand on coupe un tour
+
+
 class ThreadReader(TailReader):
     """La conversation d'une session : les éléments de son fil, ses tâches, et ce qu'elle fait en ce moment."""
 
@@ -1160,7 +1163,9 @@ class ThreadReader(TailReader):
         if got:
             self.flush_tools()
             self.items.append({"role": got[0], "who": got[1], "text": got[2], "at": stamp_seconds(o.get("timestamp"))})
-            local = (text or "").lstrip().startswith("<command-name>")
+            local = (text or "").lstrip().startswith(("<command-name>", INTERRUPTED))
+            if (text or "").lstrip().startswith(INTERRUPTED):  # tu as coupé son tour : il est fini
+                self.ends.append(stamp_seconds(o.get("timestamp")) or time.time())
             if got[0] == "me" and not local:
                 # une commande de Claude Code (/context, /compact…) n'est pas une consigne ; un skill tapé en est une
                 self.asked.append(stamp_seconds(o.get("timestamp")))
@@ -1756,6 +1761,31 @@ def wants_permission(s):
     return bool(s.get("pid") and s.get("status") != "idle")
 
 
+def asked_before_command(s):
+    """Vrai si une commande « / » (/context, /compact…) a remis au travail, sans qu'aucun tour ne tourne, une session qui
+    attendait ta réponse : elle l'attend toujours. Le suivi fait de même pour les enfants (state_before_command)."""
+    if s.get("state") != "working" or s.get("status") == "busy" or not JOB_ID.match(str(s.get("id") or "")):
+        return False
+    reader = thread_reader(conversation_path(s.get("sessionId")))[0]
+    if not reader or (reader.turn_at or 0) <= (reader.taken or 0):
+        return False
+    try:
+        with open(os.path.join(CLAUDE_HOME, "jobs", s["id"], "timeline.jsonl"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and o.get("state"):
+            return o["state"] == "blocked"
+    return False
+
+
 def coordinator_waits(root, live, coord, data, wait=True):
     """(ce que le coordinateur attend de toi : "permission", "answer", "failed" s'il s'est arrêté sur une erreur et qu'il
     faut le relancer, ou "" s'il n'attend rien ; vrai si le front a déjà reçu sa demande). live : les demandes reçues
@@ -1768,7 +1798,7 @@ def coordinator_waits(root, live, coord, data, wait=True):
         return "permission", True
     if broke_down(s, coord):
         return "failed", False
-    if activity_of(s) != "blocked" or os.path.exists(os.path.join(coord, "PAUSED")):
+    if os.path.exists(os.path.join(coord, "PAUSED")) or not (activity_of(s) == "blocked" or asked_before_command(s)):
         return "", False
     if wants_permission(s):
         return "permission", False
@@ -1977,13 +2007,14 @@ def sent_note(coord, who, text, auto):
 def sent_parts(sent, text, at):
     """De quels messages partis du front (sent_log) est fait ce texte, arrivé à l'instant at : [(message, son texte)]. Ils
     partent parfois à plusieurs, bout à bout. None s'il ne se découpe pas ainsi : il a été tapé ailleurs."""
-    rows = sorted((r for r in reversed(sent) if (r.get("at") or 0) <= at + 5), key=lambda r: r.get("size") or len(r["text"]))
-    seen, todo = set(), [(0, None)]  # chaque départ possible n'est essayé qu'une fois, les plus longs messages d'abord
+    rows = sorted((r for r in reversed(sent) if (r.get("at") or 0) <= at + 5), key=lambda r: -(r.get("size") or len(r["text"])))
+    seen, todo = set(), [(0, None)]  # chaque départ possible n'est essayé qu'une fois : les plus longs, puis les plus récents
     while todo:
         pos, chain = todo.pop()
         if pos in seen:
             continue
         seen.add(pos)
+        nexts = []
         for r in rows:
             end = pos + (r.get("size") or len(r["text"]))
             if not text.startswith(r["text"], pos) or end > len(text) or text[end:end + 1] not in ("", " "):
@@ -1995,7 +2026,8 @@ def sent_parts(sent, text, at):
                     out.insert(0, link[:2])
                     link = link[2]
                 return out
-            todo.append((end + 1, link))
+            nexts.append((end + 1, link))
+        todo.extend(reversed(nexts))
     return None
 
 
@@ -2607,12 +2639,13 @@ def answer_ask(slug, session_id, ask_id, behavior, message=""):
 SEEN_LAG = 10  # secondes : l'état d'une session peut dater d'autant quand la liste qui le donne est enfin écrite
 
 
-def sessions_since(coord):
+def sessions_since(coord, blind=False):
     """Les sessions, par identifiant, si leur liste a été demandée après la dernière passe du suivi ; {} sinon : une liste
-    plus ancienne que overview.json n'a rien à lui apprendre, et en l'absence de liste on ne corrige rien."""
+    plus ancienne que overview.json n'a rien à lui apprendre, et en l'absence de liste on ne corrige rien. blind : cette
+    passe n'a pas pu lire les sessions, notre dernière liste vaut mieux."""
     rows = sessions(wait=False)
     try:
-        if (_SESS.get("from") or 0) <= os.path.getmtime(os.path.join(coord, "overview.json")):
+        if not blind and (_SESS.get("from") or 0) <= os.path.getmtime(os.path.join(coord, "overview.json")):
             return {}
     except OSError:
         return {}
@@ -2696,14 +2729,17 @@ def with_answers(slug, data, live):
     # updated : le début de la passe, qui lit les sessions d'abord et n'écrit la vue qu'à la fin. Il est à l'heure locale,
     # sans décalage : borné par la date du fichier, l'heure d'hiver ne le recule pas d'une heure.
     passed = max(event_epoch({"t": data.get("updated")}), written - 600) if data.get("updated") else written
-    held, seen, kids = mtime("PAUSED"), None, []
+    held, seen, kids, root = mtime("PAUSED"), None, [], project_roots().get(slug)
+    blind = data.get("sessions_available") is False  # cette passe n'a pas pu lire les sessions : elle répète la précédente
     hard = bool(held) and not read_text(os.path.join(coord, "PAUSED")).startswith("soft")
     for c in data["children"]:
         name = str(c.get("name") or "") if isinstance(c, dict) else ""
-        if (name and c.get("group") in ("En attente de toi", "Prêt pour relecture")  # i18n-ok : identifiants (groupes d'overview.json)
-                and c.get("sessionId") not in live):
+        waits = name and c.get("group") in ("En attente de toi", "Prêt pour relecture")  # i18n-ok : identifiants (groupes d'overview.json)
+        if waits and blind and not c.get("sessionId") and root:
+            c = dict(c, sessionId=(find_session(root, name, wait=False) or {}).get("sessionId"))
+        if waits and c.get("sessionId") not in live:
             sid = c.get("sessionId")
-            seen = sessions_since(coord) if seen is None else seen
+            seen = sessions_since(coord, blind) if seen is None else seen
             s, paused = seen.get(sid), mtime("children", name, "PAUSED")
             # Dit bloqué par une liste plus récente que le message : c'est une nouvelle question, pas celle d'avant.
             since = max(passed, _SESS.get("from") or 0) if s and s.get("state") == "blocked" else passed
@@ -5261,9 +5297,10 @@ def relay_inputs(coord, root, data, wait=True):
 
 
 TOLD_MAX = 900  # secondes : au-delà, ce que tu as répondu au coordinateur est de nouveau à toi, même s'il travaille encore
-# Le début de ce que coord/start-coordinator.sh écrit lui-même au coordinateur, dans les deux langues.
+# Le début de ce que coord/start-coordinator.sh écrit lui-même au coordinateur, dans les deux langues (test_waiting le vérifie).
 SERVICE_TEXTS = ("Your session has been relaunched in a copy", "Ta session a été relancée dans une copie",  # i18n-ok : débuts de messages reconnus
-                 "Your session stopped on an error", "Ta session s'est arrêtée sur une erreur")  # i18n-ok : débuts de messages reconnus
+                 "Your session stopped on an error", "Ta session s'est arrêtée sur une erreur",  # i18n-ok : débuts de messages reconnus
+                 "Start: read the project configuration", "Démarre : lis la configuration")  # i18n-ok : débuts de messages reconnus
 
 
 def told_coordinator(coord, root, since):
@@ -5276,42 +5313,79 @@ def told_coordinator(coord, root, since):
         if ((r.get("at") or 0) >= since and not r.get("auto") and not command_word(r["text"])
                 and (r["state"] in ("queued", "delivering", "sending")
                      or (r["state"] == "sent" and now - (r.get("sent_at") or 0) < BOX_NEXT))):
-            out.append((r["at"], flat(r["text"])))
+            out.append((r["at"], own_words(r["text"])))
     s = coordinator_session(root, wait=False)
     reader = thread_reader(conversation_path((s or {}).get("sessionId")))[0]
     if not reader:
         return out
     sent, asked, busy = sent_log(coord, "coordinateur"), set(reader.asked), activity_of(s) == "busy"
-    for it in reversed(list(reader.items)):
-        at, text = it.get("at") or 0, flat(it.get("text"))
+    mine = [(it.get("at") or 0, flat(it.get("text"))) for it in list(reader.items) if it.get("role") == "me"]
+    for at, text in reversed(mine):
         if at and at < since:
             break
-        if it.get("role") != "me" or at not in asked or is_wake(text) or text.startswith(SERVICE_TEXTS):
+        if at not in asked or is_wake(text) or text.startswith(SERVICE_TEXTS):
             continue
         end = next((t for t in reader.ends if t > at), 0)  # la fin du tour que ce message a ouvert
         if now - end > RELAY_GRACE if end else now - at > (TOLD_MAX if busy else RELAY_GRACE):
             continue
-        parts = sent_parts(sent, text, at)
-        out += [(at, text)] if parts is None else [(r["at"], part) for r, part in parts if not r.get("auto") and (r.get("at") or 0) >= since]
+        # Déjà arrivé plus haut dans le fil, un envoi du front n'est pas ce message-ci : tu as retapé « oui » ailleurs.
+        parts = sent_parts([r for r in sent if not any((r.get("at") or 0) - 5 <= t < at and r["text"] in said for t, said in mine)], text, at)
+        out += ([(at, own_words(text))] if parts is None else
+                [(r["at"], own_words(part)) for r, part in parts if not r.get("auto") and (r.get("at") or 0) >= since])
     return out
 
 
-def names_child(text, c):
-    """Vrai si ce message parle de cet enfant : il cite son nom ou son titre."""
-    low, title = text.casefold(), flat(c.get("title")).casefold()
-    return bool(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(str(c.get("name")).casefold()), low)) or (len(title) > 3 and title in low)
+def own_words(text):
+    """Un message ramené sur une ligne, sans la liste des pièces jointes que le front lui ajoute."""
+    return flat(text).split(ATTACH_HEAD, 1)[0].strip()
 
 
-def told_children(coord, root, left, children):
+def cited(text, children):
+    """Les noms des enfants dont ce message parle : il cite leur nom ou leur titre, en entier. Un seul mot courant
+    (« front », « Tarif ») ne compte que désigné : « pour front », « front : oui », « "front" ». Un titre contenu dans
+    celui d'un autre enfant, cité au même endroit, ne compte pas."""
+    low, spans = text.casefold(), []
+    for c in children:
+        for word in {flat(c.get("name")).casefold(), flat(c.get("title")).casefold()} - {""}:
+            for m in re.finditer(r"(?<![\w-])%s(?![\w-])" % re.escape(word), low):
+                if (not word.isalpha() or re.match(r"\s*[:=»\"”`]", low[m.end():])
+                        or re.search(r"(?:(?<!\w)(?:pour|for)\s+|[«\"“`]\s*)$", low[:m.start()])):  # i18n-ok : lit les deux langues
+                    spans.append((m.start(), m.end(), c["name"]))
+    return {name for lo, hi, name in spans
+            if not any(a <= lo and hi <= b and b - a > hi - lo and other != name for a, b, other in spans)}
+
+
+def left_then(coord, c, rows, at):
+    """Vrai si cet enfant, qui ne t'est plus laissé, l'était (ou l'était peut-être) à l'instant at."""
+    name = c["name"]
+    try:
+        toi = os.stat(os.path.join(coord, "children", name, "TOI")).st_mtime
+    except (OSError, ValueError):
+        toi = 0
+    log = [(event_epoch(r), r.get("event")) for r in rows if isinstance(r, dict) and r.get("child") == name]
+    if toi > at:  # laissé de nouveau depuis : le fichier ne dit plus ce qu'il en était
+        return any(t <= at for t, _ev in log)
+    since = max([t for t, ev in log if ev == "rappel" and t <= at] + [toi])
+    if not since or any(since < t <= at and ev in RELAY_WORK for t, ev in log):
+        return False
+    reader = thread_reader(conversation_path(c.get("sessionId")))[0]  # relancé avant ton message, il ne t'attendait plus
+    return not (reader and any(since < (it.get("at") or 0) <= at and it.get("role") in ("me", "peer", "sys") for it in list(reader.items)))
+
+
+def told_children(coord, root, left, children, rows):
     """Parmi les enfants que le coordinateur t'a laissés, ceux dont tu viens de lui parler. left : [(enfant, depuis quand)] ;
-    children : tous ceux du projet. Chaque message vaut pour ceux qu'il cite ; s'il n'en cite aucun, pour le seul qui
-    restait sans réponse quand tu l'as écrit. Dans le doute, ils restent à traiter : chacun partira une fois relancé."""
+    children : tous ceux du projet ; rows : le journal. Chaque message vaut pour ceux qu'il cite ; s'il n'en cite aucun,
+    pour le seul qui t'attendait quand tu l'as écrit. Dans le doute, ils restent : chacun partira une fois relancé."""
     said = told_coordinator(coord, root, min(since for _c, since in left)) if left else []
     told, known = set(), [c for c in children if isinstance(c, dict) and c.get("name")]
+    here = {c["name"] for c, _since in left}
     for at, text in sorted(said):
-        cited = {c["name"] for c in known if names_child(text, c)}
+        named = cited(text, [c for c in known if c.get("group") != "Résolu"])  # i18n-ok : identifiant (groupe d'overview.json)
         still = {c["name"] for c, since in left if since <= at and c["name"] not in told}
-        told |= still & cited if cited else still if len(still) == 1 else set()
+        if named:
+            told |= still & named
+        elif len(still) == 1 and not any(left_then(coord, c, rows, at) for c in known if c["name"] not in here):
+            told |= still
     return told
 
 
@@ -5339,7 +5413,7 @@ def with_relay(slug, data):
     rows, seen, batches, todo = inputs
     states = relay_states(rows, seen, batches, todo, time.time(), coord)
     told = told_children(coord, root, [(c, left_at(coord, c["name"], states[c["name"]], rows)) for c, _ev in todo
-                                       if (states.get(c["name"]) or {}).get("state") in ("toi", "rendu")], data["children"])
+                                       if (states.get(c["name"]) or {}).get("state") in ("toi", "rendu")], data["children"], rows)
     kids = []
     for c in data["children"]:
         st = states.get(c.get("name")) if isinstance(c, dict) else None
@@ -6587,8 +6661,7 @@ def global_info(seen=None):
         here = (seen or {}).get(slug) or attention(slug, coord, roots.get(slug),
                                                    read_json(os.path.join(coord, "overview.json")) or {}, wait=False)
         waiting += here["waiting"]
-        rows_p.append({"slug": slug, "counts": here["counts"], "waiting": here["waiting"], "coordinator": here["coordinator"],
-                       "others": here["others"], "who": here["who"]})
+        rows_p.append({k: here[k] for k in ("counts", "waiting", "coordinator", "who")} | {"slug": slug})
     active = next((a for a in rows if a.get("active")), None)
     if active and active.get("status") == "relogin_required":
         waiting += 1  # un compte actif à reconnecter t'attend autant qu'un enfant

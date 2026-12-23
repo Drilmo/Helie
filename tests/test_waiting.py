@@ -236,6 +236,19 @@ class TestDejaRepondu(Waiting):
         self.sent()
         self.everywhere(0)
 
+    def test_le_suivi_n_a_pas_pu_lire_les_sessions(self):
+        """Il répète l'état d'avant ta réponse, sans la session : la liste du front, elle, dit qu'il travaille."""
+        path = os.path.join(self.coord, "overview.json")
+        self.blocked(sessionId=None)
+        with open(path, encoding="utf-8") as f:
+            data = dict(json.load(f), sessions_available=False)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.listed(session(cwd=self.root), after=-10)
+        self.everywhere(0)
+        self.listed(session("blocked", "idle", cwd=self.root), after=-10)
+        self.everywhere(1)
+
     def test_heure_d_hiver(self):
         """« updated » est à l'heure locale, sans décalage : à l'heure répétée, il se lit une heure trop tôt."""
         self.blocked(state="failed", waitingFor=None)
@@ -272,6 +285,21 @@ class TestCoordinateur(Waiting):
         self.everywhere(1)
 
 
+    def test_une_commande_ne_fait_pas_oublier_sa_question(self):
+        """Après /context, Claude Code dit la session au travail alors qu'aucun tour ne tourne."""
+        self.lead = dict(COORD, id="c0", state="working", status="idle")
+        os.makedirs(os.path.join(self._tmp.name, "jobs", "c0"))
+        def noted(state):
+            with open(os.path.join(self._tmp.name, "jobs", "c0", "timeline.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"state": "working", "at": "x"}) + "\n" + json.dumps({"state": state, "at": "x"}) + "\n{coupé")
+        for state, turn, status, n in (("blocked", 20, "idle", 1), ("done", 20, "idle", 0), ("blocked", 10, "idle", 0), ("blocked", 20, "busy", 0)):
+            noted(state)
+            self.lead["status"] = status
+            reader = mock.Mock(turn_at=turn, taken=10, items=[], asked=[], ends=[15])
+            with mock.patch.object(F, "CLAUDE_HOME", self._tmp.name), mock.patch.object(F, "thread_reader", lambda p: (reader, "1")):
+                self.everywhere(n, (state, turn, status))
+
+
 class TestLaisseParLeCoordinateur(Waiting):
     """Il t'a laissé un enfant (fichier TOI) : ta réponse va au coordinateur, pas à l'enfant."""
 
@@ -282,9 +310,12 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.log([R.row(now - 900, "blocked", detail="Postgres ou SQLite ?")], batches=[self.batch(0, 1, now - 890, now - 800)])
         self.toi("Postgres ou SQLite ?", now - 810)
         self.reader = mock.Mock(taken=now - 890, ended=now - 800, items=[], asked=[], ends=[now - 800])
-        p = mock.patch.object(F, "thread_reader", lambda path: (self.reader, "1"))
-        p.start()
-        self.addCleanup(p.stop)
+        self.talks = {}  # la conversation d'un enfant, par session ; celle du coordinateur est self.reader
+        for name, fake in (("conversation_path", lambda sid: sid),
+                           ("thread_reader", lambda path: (self.reader if path == "coord" else self.talks.get(path), "1"))):
+            p = mock.patch.object(F, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
 
     def told(self, ago, handled=0, status="busy", text="oui"):
         self.reader = mock.Mock(taken=self.now - ago, ended=handled, items=[{"role": "me", "text": text, "at": self.now - ago}],
@@ -362,6 +393,21 @@ class TestLaisseParLeCoordinateur(Waiting):
     def test_le_message_de_relance_n_est_pas_ta_reponse(self):
         self.told(60, text="Ta session a été relancée dans une copie, avec les réglages actuels du projet. Relis coord/config.env.")
         self.everywhere(1)
+        with open(os.path.join(R.ROOT, "templates", "coord", "start-coordinator.sh"), encoding="utf-8") as f:
+            src = f.read()
+        with open(os.path.join(R.ROOT, "locales", "fr.json"), encoding="utf-8") as f:
+            fr = json.load(f)
+        said = [m for m in re.findall(r'(?:MSG|FIRST)="\$\(t "([^"]+)"', src)]
+        self.assertGreaterEqual(len(said), 4)
+        for text in said:  # tout ce que ce script écrit lui-même au coordinateur est reconnu, dans les deux langues
+            self.assertTrue(text.startswith(F.SERVICE_TEXTS), text)
+            self.assertTrue(fr[text].startswith(F.SERVICE_TEXTS), fr[text])
+
+    def test_oui_deja_envoye_un_autre_jour(self):
+        self.note("oui", 90000, False)
+        self.told(60, text="oui")
+        self.reader.items.insert(0, {"role": "me", "text": "oui", "at": self.now - 89990})  # celui de la veille, déjà arrivé
+        self.everywhere(0)
 
     def test_un_message_court_n_en_cache_pas_un_autre(self):
         self.note("ok", 700, False)
@@ -391,7 +437,8 @@ class TestLaisseParLeCoordinateur(Waiting):
         groups = lambda: [c["group"] == "En attente de toi" for c in F.with_asks(SLUG, F.read_json(os.path.join(self.coord, "overview.json")))[0]["children"][:2]]
         self.assertEqual(groups(), [True, True])
         for text, left in (("fais le point", [True, True]), ("Pour base : Postgres", [False, True]), ("Nom de domaine : example.com", [True, False]),
-                           ("base : Postgres, domaine : example.com", [False, False]), ("la database est lente", [True, True])):
+                           ("base : Postgres, domaine : example.com", [False, False]), ("la database est lente", [True, True]),
+                           ("Pour base, prends Postgres", [False, True]), ("on garde la base actuelle", [True, True])):
             self.told(60, text=text)
             self.assertEqual(groups(), left, text)
             self.lead, self.reader = dict(COORD), mock.Mock(items=[], asked=[], ends=[], taken=0)
@@ -406,10 +453,24 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.reader.items.reverse()  # l'inverse : le message sans nom date d'avant, quand il en restait deux
         self.reader.items[0]["at"], self.reader.items[1]["at"] = now - 60, now - 30
         self.assertEqual(groups(), [False, True])
+        # « base » est relancée après ton message sans nom : il ne vaut pas pour autant pour « domaine »
+        kids[0].update(state="working", group="En cours")
+        self.overview(*kids)
+        self.told(60, text="Postgres")
+        self.assertEqual(groups(), [False, True])
+        self.toi("encore ?", now - 20, "base")  # et même si le coordinateur te l'a laissée de nouveau entre-temps
+        self.assertEqual(groups(), [False, True])
+        self.toi("?", now - 810, "base")
+        # relancée avant ton message, elle ne t'attendait plus : il vaut pour « domaine »
+        self.talks["base"] = mock.Mock(items=[{"role": "peer", "text": "reprends", "at": now - 100}], asked=[], ends=[], taken=0)
+        self.assertEqual(groups(), [False, False])
         # il n'en reste qu'un, et ton message parle d'un autre enfant du projet
-        os.remove(os.path.join(self.coord, "children", "domaine", "TOI"))
+        os.remove(os.path.join(self.coord, "children", "base", "TOI"))
         self.told(60, text="autre : arrête-toi là")
-        self.assertTrue(groups()[0])
+        self.assertEqual(groups(), [False, True])
+        kids[2].update(group="Résolu", state="done", resolved=True)  # résolu, il ne peut pas être celui dont tu parles
+        self.overview(*kids)
+        self.assertEqual(groups(), [False, False])
 
     def test_ce_que_dit_le_front_est_marque(self):
         with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: COORD):
@@ -490,6 +551,19 @@ class TestMemeRegleQueLeSuivi(unittest.TestCase):
                 self.fail("%s : %s ici, %s dans le suivi" % (c, F.group_for(c), ns["group_of"](c)))
 
 
+class TestCites(unittest.TestCase):
+    def test_cited(self):
+        kids = [{"name": n, "title": t} for n, t in (("t1-login", "Connexion"), ("t2-google", "Connexion Google"), ("front", "Tarif"), ("api", ""))]
+        for text, names in (("Connexion Google : oui, garde OAuth", {"t2-google"}), ("Pour connexion : non. connexion google : oui", {"t1-login", "t2-google"}),
+                            ("Pour api : garde les routes du front actuel", {"api"}), ("la tarification attendra", set()), ("le tarif est bon", set()),
+                            ("« Tarif » : 9 €", {"front"}), ("t1-login et t2-google : oui", {"t1-login", "t2-google"}), ("xt1-login", set()),
+                            ("for front use Vite", {"front"}), ("", set())):
+            self.assertEqual(F.cited(F.flat(text), kids), names, text)
+
+    def test_sans_les_pieces_jointes(self):
+        self.assertEqual(F.own_words("Postgres\n\n%s\n- /x/site/inbox/a.png" % F.ATTACH_HEAD), "Postgres")
+
+
 class TestDecoupage(unittest.TestCase):
     def test_sent_parts(self):
         def note(text, at=1):
@@ -503,6 +577,9 @@ class TestDecoupage(unittest.TestCase):
         for text in ("tokens", "les ok", "ok bien", ""):
             self.assertIsNone(parts(text, "ok"), text)
         self.assertIsNone(F.sent_parts([note("ok", at=60)], "ok", 10))  # écrit après
+        twice = [note("oui", at=1), note("oui", at=50), note("tâche", at=51)]  # à texte égal, le plus récent
+        self.assertEqual([r["at"] for r, _p in F.sent_parts(twice, "oui tâche", 60)], [50, 51])
+        self.assertEqual([r["at"] for r, _p in F.sent_parts(twice, "oui", 60)], [50])
         self.assertIsNone(parts("ok " * 2000 + "x", "ok", "ok ok"))  # sans y passer la journée
 
 
@@ -569,6 +646,9 @@ class TestFinDuTour(unittest.TestCase):
         for text in ("<command-name>/context</command-name>", "<local-command-stdout>rien</local-command-stdout>"):
             reader.line(user(7, text))  # une commande de Claude Code ne la met pas au travail
         self.assertEqual((reader.taken, len(reader.asked)), (F.stamp_seconds(at(4)), 2))
+        reader.line(user(8, "et ça ?"))
+        reader.line(user(9, "[Request interrupted by user]"))  # ni une consigne, ni du travail : la fin de ce tour
+        self.assertEqual((reader.taken, len(reader.asked), reader.ends[-1]), (F.stamp_seconds(at(8)), 3, F.stamp_seconds(at(9))))
 
 
 if __name__ == "__main__":

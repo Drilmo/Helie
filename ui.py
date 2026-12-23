@@ -1402,7 +1402,9 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
     if(ev.defaultPrevented)return;
     var b=ev.submitter||ev.target.querySelector('button[type=submit],button:not([type])');
     if(b&&b.tagName==='BUTTON'){b.classList.add('occupe'); setTimeout(function(){b.disabled=true},0)}
-    gone=Date.now()+150000;  // sa réponse peut prendre trois minutes : la page ne se recharge pas à sa place
+    // Sa réponse peut prendre trois minutes : la page ne se recharge pas à sa place. Si elle n'est jamais venue (envoi
+    // arrêté), la page reprend son cours, et ce qui était écrit dans ce formulaire est parti avec lui.
+    ev.target.parti=true; gone=Date.now()+150000; setTimeout(settle,180000);
   });
   // Retour arrière : le navigateur peut rendre la page telle qu'on l'a quittée, attente comprise.
   window.addEventListener('pageshow',function(ev){if(ev.persisted){gone=0; settle()}});
@@ -1506,6 +1508,10 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
       if(q&&!q.offsetParent&&q.value!==cq.value){q.value=cq.value; qFilter()}
     };
     if(q&&q.value&&!q.offsetParent){cq.value=q.value; cFilter()}  // l'accueil ouvert sur /?q=… : la recherche est reprise
+    try{  // la page s'est rechargée d'elle-même pendant une recherche (fresh)
+      var kept=sessionStorage.getItem('cote-q'); sessionStorage.removeItem('cote-q');  // i18n-ok : clé
+      if(kept&&!cq.value){cq.value=kept; cFilter()}
+    }catch(e){}
     cq.addEventListener('input',cFilter);
     cq.form.addEventListener('submit',function(ev){
       ev.preventDefault(); var go=cShown()[0];
@@ -1529,7 +1535,7 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
   // chargement, ni en arrière-plan : au retour sur l'app, elles se rechargent aussitôt si elles ont vieilli.
   // gone : quand la page est partie se recharger, ou un formulaire partir. Une page lente n'est pas redemandée avant
   // trente secondes : chaque demande annulerait la précédente, et aucune n'arriverait.
-  var every=parseInt(document.body.getAttribute('data-recharge')||'0',10), loaded=Date.now(), gone=0, answers=true;
+  var every=parseInt(document.body.getAttribute('data-recharge')||'0',10), loaded=Date.now(), gone=0;
   // Ce que tu viens de déplier (un compte, les chiffres d'un graphique) ne se replie pas sous tes doigts : la page
   // attend deux minutes. Les groupes à data-k se souviennent d'eux-mêmes.
   var deplie=0;
@@ -1538,16 +1544,26 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
     if(x.open&&x.matches&&x.matches('details:not([data-k])')&&Date.now()-loaded>400){x.parToi=true; deplie=Date.now()}
   },true);
   function occupied(){
-    var a=document.activeElement, mineToo=[q,cq];  // la recherche de l'accueil est dans son adresse : elle survit
+    var a=document.activeElement;
     if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return true;
     if(Date.now()-deplie<120000&&[].some.call(document.querySelectorAll('details[open]'),function(x){return x.parToi}))return true;
-    return [].some.call(document.querySelectorAll('input,textarea'),function(x){
-      return !/^(hidden|checkbox|radio|file|submit|button|range)$/.test(x.type)&&x.value!==x.defaultValue&&!(q&&mineToo.indexOf(x)>=0);
+    return [].some.call(document.querySelectorAll('input,textarea'),function(x){  // les recherches, elles, sont reprises
+      return x!==q&&x!==cq&&!(x.form&&x.form.parti)&&!/^(hidden|checkbox|radio|file|submit|button|range)$/.test(x.type)&&x.value!==x.defaultValue;
     });
   }
+  function free(){return !(document.hidden||document.body.classList.contains('charge')||Date.now()-gone<30000||occupied())}
+  // On ne part que si le front répond à cet instant : arrêté, ou en plein redémarrage après une mise à jour, il
+  // laisserait la place à la page d'erreur du navigateur, dont rien ne ramène.
   function fresh(){
-    if(document.hidden||!answers||document.body.classList.contains('charge')||Date.now()-gone<30000||occupied())return;
-    gone=Date.now(); location.reload();
+    if(!free())return;
+    var me=gone=Date.now();
+    fetch('/healthz',{cache:'no-store'}).then(function(r){  // i18n-ok : adresse
+      if(!r.ok)throw 0;
+      if(gone!==me)return;  // un formulaire est parti entre-temps
+      gone=0; if(!free())return;
+      gone=me; try{if(cq&&!q&&cq.value)sessionStorage.setItem('cote-q',cq.value)}catch(e){}  // i18n-ok : clé
+      location.reload();
+    }).catch(function(){if(gone===me)gone=0});
   }
   if(every>0){
     setInterval(fresh,every*1000);
@@ -1555,14 +1571,33 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
   }
   // Ce qui t'attend (la barre du haut, la colonne de gauche) se relit tant que la page est à l'écran, toutes les cinq
   // secondes et dès qu'on y revient : ce à quoi tu viens de répondre n'attend pas que tu changes de page pour partir.
-  // Une page qui se tient à jour se recharge dès que ce qui attend chez elle a changé, ou qu'elle a vieilli ; jamais
-  // quand le front ne répond plus (answers) : elle laisserait la place à la page d'erreur du navigateur.
+  // Une page qui se tient à jour se recharge dès que ce qui attend chez elle a changé, ou qu'elle a vieilli. L'accueil
+  // remplace sur place son titre, sa liste et l'état des projets (swap) : ils disent toujours la même chose.
   var marks=[].slice.call(document.querySelectorAll('.cote-lien[data-etat]')), marking=false, remark=null;
   if(marks.length&&window.fetch){
     var home=marks.filter(function(a){return a.getAttribute('data-ici')==='/'})[0];
-    var mine=location.pathname==='/'?home:null, title=mine&&document.querySelector('.accueil-tete h1');
+    var mine=location.pathname==='/'?home:null, swapping=false;
     marks.forEach(function(a){if(a!==home&&location.pathname.indexOf(a.getAttribute('data-ici'))===0)mine=a});
     var drawn=mine&&mine.getAttribute('data-etat');
+    var swap=function(){
+      if(swapping)return;
+      swapping=true;
+      fetch(location.pathname+location.search,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0; return r.text()}).then(function(t){
+        var d=new DOMParser().parseFromString(t,'text/html'), side=d.querySelector('.cote-lien[data-ici="/"]');
+        var h=document.querySelector('.accueil-tete h1'), h2=d.querySelector('.accueil-tete h1'), col=document.querySelector('.col-a');  // i18n-ok : sélecteurs
+        if(!side||!h||!h2||!col)return;
+        var u=col.querySelector('.urgent'), v=d.querySelector('.col-a .urgent'), at=document.activeElement, to=at&&at.getAttribute('href');
+        var put=function(x,y){  // le lien qui avait le focus le garde
+          var had=x.contains(at); x.innerHTML=y.innerHTML;
+          if(had)[].some.call(x.querySelectorAll('a'),function(l){if(l.getAttribute('href')===to){l.focus(); return true}});
+        };
+        put(h,h2);
+        if(u&&v)put(u,v); else if(u)u.parentNode.removeChild(u); else if(v)col.insertBefore(document.importNode(v,true),col.firstChild);
+        var now={}; d.querySelectorAll('#projets [data-nom]').forEach(function(x){now[x.getAttribute('data-nom')]=x});
+        document.querySelectorAll('#projets [data-nom]').forEach(function(x){var y=now[x.getAttribute('data-nom')]; if(y&&y.innerHTML!==x.innerHTML)put(x,y)});
+        drawn=side.getAttribute('data-etat');
+      }).catch(function(){}).then(function(){swapping=false});
+    };
     remark=function(){
       if(marking||document.hidden||document.body.classList.contains('charge'))return;
       marking=true;
@@ -1570,7 +1605,6 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
       var ask=fetch('/attente',{cache:'no-store',signal:ctl?ctl.signal:undefined});  // i18n-ok : adresse
       ask.then(function(r){return r.ok?r.json():null}).then(function(d){
         if(!d||!d.liens)return;
-        answers=true;
         marks.forEach(function(a){
           var x=d.liens[a.getAttribute('data-ici')], n=a.querySelector('.cote-nombre'), i=a.querySelector('.ic');
           if(!x||x.etat===a.getAttribute('data-etat'))return;
@@ -1581,9 +1615,9 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
         });
         var top=document.querySelector('.barre-dedans'), was=top&&top.querySelector('.barre-attente');
         if(top&&(was?was.outerHTML:'')!==d.barre){if(was)was.parentNode.removeChild(was); top.insertAdjacentHTML('beforeend',d.barre)}
-        if(title){var said=document.createElement('h1'); said.innerHTML=d.titre; if(said.textContent!==title.textContent)title.innerHTML=d.titre}
-        if(every>0&&((mine&&mine.getAttribute('data-etat')!==drawn)||Date.now()-loaded>Math.max(every,30)*1000))fresh();
-      }).catch(function(){answers=false}).then(function(){clearTimeout(guard); marking=false});
+        if(every>0&&mine&&mine.getAttribute('data-etat')!==drawn){if(mine===home)swap(); else fresh()}
+        else if(every>0&&Date.now()-loaded>Math.max(every,30)*1000)fresh();
+      }).catch(function(){}).then(function(){clearTimeout(guard); marking=false});
     };
     setInterval(remark,5000);
     document.addEventListener('visibilitychange',function(){if(!document.hidden)remark()});
@@ -2634,10 +2668,8 @@ def side_marks(glob):
 
 
 def waiting_marks(glob):
-    """Ce qu'une page déjà ouverte relit pour rester à jour : la barre du haut, les liens de la colonne de gauche et, sur
-    l'accueil, le titre, pour qu'il ne dise jamais autre chose qu'eux."""
+    """Ce qu'une page déjà ouverte relit pour rester à jour : la barre du haut et les liens de la colonne de gauche."""
     return {"barre": waiting_link(glob.get("waiting", 0)),
-            "titre": home_title(glob.get("projects") or [], (glob.get("account") or {}).get("status") == "relogin_required"),
             "liens": {href: {"signe": s, "nombre": n, "etat": state} for href, (s, n, state) in side_marks(glob).items()}}
 
 
