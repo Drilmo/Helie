@@ -22,6 +22,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
+import zlib
 
 import i18n
 from i18n import _, N_, p_  # noqa: F401  (le code s'écrit en anglais ; voir docs/i18n.md)
@@ -1539,6 +1540,38 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
     setInterval(fresh,every*1000);
     document.addEventListener('visibilitychange',function(){if(!document.hidden&&Date.now()-loaded>every*1000)fresh()});
   }
+  // Ce qui t'attend (la barre du haut, la colonne de gauche) se relit tant que la page est à l'écran, toutes les cinq
+  // secondes et dès qu'on y revient : ce à quoi tu viens de répondre n'attend pas que tu changes de page pour partir.
+  // Une page qui se tient à jour se recharge dès que ce qui attend chez elle a changé.
+  var marks=[].slice.call(document.querySelectorAll('.cote-lien[data-etat]')), marking=false, remark=null;
+  if(marks.length&&window.fetch){
+    var home=marks.filter(function(a){return a.getAttribute('data-ici')==='/'})[0], mine=home;
+    marks.forEach(function(a){if(a!==home&&location.pathname.indexOf(a.getAttribute('data-ici'))===0)mine=a});
+    var drawn=mine&&mine.getAttribute('data-etat');
+    remark=function(){
+      if(marking||document.hidden||document.body.classList.contains('charge'))return;
+      marking=true;
+      var ctl=window.AbortController?new AbortController():null, guard=setTimeout(function(){if(ctl)ctl.abort()},25000);
+      var ask=fetch('/attente',{cache:'no-store',signal:ctl?ctl.signal:undefined});  // i18n-ok : adresse
+      ask.then(function(r){return r.ok?r.json():null}).then(function(d){
+        if(!d||!d.liens)return;
+        marks.forEach(function(a){
+          var x=d.liens[a.getAttribute('data-ici')], n=a.querySelector('.cote-nombre'), i=a.querySelector('.ic');
+          if(!x||x.etat===a.getAttribute('data-etat'))return;
+          a.setAttribute('data-etat',x.etat);
+          if(n)n.parentNode.removeChild(n);
+          if(i)i.outerHTML=x.signe;
+          a.insertAdjacentHTML('beforeend',x.nombre);
+        });
+        var top=document.querySelector('.barre-dedans'), was=top&&top.querySelector('.barre-attente');
+        if(top&&(was?was.outerHTML:'')!==d.barre){if(was)was.parentNode.removeChild(was); top.insertAdjacentHTML('beforeend',d.barre)}
+        if(every>0&&mine&&mine.getAttribute('data-etat')!==drawn)fresh();
+      }).catch(function(){}).then(function(){clearTimeout(guard); marking=false});
+    };
+    setInterval(remark,5000);
+    document.addEventListener('visibilitychange',function(){if(!document.hidden)remark()});
+    window.addEventListener('pageshow',function(ev){if(ev.persisted)remark()});
+  }
   var box=document.getElementById('thread');
   if(!box)return;
   var rev=box.dataset.rev, src=box.dataset.src, state=document.getElementById('state'), sent=document.getElementById('sent');
@@ -1989,7 +2022,7 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
         if(!posting||posting.id!==id)return;  // annulé entre-temps
         done();
         if(!d.ok){back(d.message||tx('The message wasn’t sent.'));return}
-        ghostAck=nth; tell((d.message||'').indexOf(tx('at most'))<0?'':(d.message||'')); tick();
+        ghostAck=nth; tell((d.message||'').indexOf(tx('at most'))<0?'':(d.message||'')); tick(); if(remark)remark();
       }).catch(function(){
         if(!posting||posting.id!==id)return;  // annulé : rien de plus à faire
         // Réseau coupé avant la réponse : on renvoie une fois, avec le même identifiant, que le front ne doublera pas.
@@ -2561,13 +2594,40 @@ def week_limit(glob, now):
                gauge_bar(account["weekPct"], week_elapsed(account.get("weekResetsAt"), now))))
 
 
+def waiting_link(waiting):
+    """Ce qui attend une réponse, dans la barre du haut d'un téléphone ; rien quand rien n'attend."""
+    return '<a class="barre-attente" href="/">%s</a>' % (_("%d to deal with") % waiting) if waiting else ""
+
+
+def side_mark(kind, waiting, who):
+    """Ce que montre un lien de la colonne de gauche : (son signe, son nombre, son état). L'état change dès que ce qui
+    attend change : c'est lui que la page compare. kind : le signe d'un projet, None pour l'accueil."""
+    count = '<span class="cote-nombre" title="%s">%d</span>' % (e(_("%s to deal with") % plural(waiting, "thing", "things")), waiting) if waiting else ""
+    state = "%d-%s-%08x" % (waiting, kind or "", zlib.crc32(json.dumps(who, ensure_ascii=False).encode("utf-8")))
+    return ic("accueil") if kind is None else sign(kind), count, state
+
+
+def side_marks(glob):
+    """side_mark de l'accueil et de chaque projet, par adresse."""
+    rows = glob.get("projects") or []
+    out = {"/": side_mark(None, glob.get("waiting", 0), [[p.get("slug"), p.get("who")] for p in rows])}
+    for p in rows:
+        out["/p/%s/" % p.get("slug", "")] = side_mark(worst_kind(p.get("counts") or {}, p.get("coordinator")), p.get("waiting", 0), p.get("who"))
+    return out
+
+
+def waiting_marks(glob):
+    """Ce qu'une page déjà ouverte relit pour rester à jour : la barre du haut et les liens de la colonne de gauche."""
+    return {"barre": waiting_link(glob.get("waiting", 0)),
+            "liens": {href: {"signe": s, "nombre": n, "etat": state} for href, (s, n, state) in side_marks(glob).items()}}
+
+
 def topbar(glob, now):
     """Infos globales : limite de la semaine du compte actif, et ce qui attend une réponse (sur un téléphone ; sur un
     grand écran, la colonne de gauche les reprend)."""
     if glob is None:
         return ""
-    waiting = glob.get("waiting", 0)
-    need = '<a class="barre-attente" href="/">%s</a>' % (_("%d to deal with") % waiting) if waiting else ""
+    need = waiting_link(glob.get("waiting", 0))
     return '<header class="barre"><div class="barre-dedans"><a class="barre-nom" href="/">Helie</a>%s%s</div></header>' % (week_limit(glob, now), need)
 
 
@@ -2577,18 +2637,16 @@ def sidebar(glob, now):
     où l'on est (data-ici : le début de son adresse). Sur un téléphone, elle reste cachée : la barre du haut suffit."""
     if glob is None:
         return ""
-    waiting = glob.get("waiting", 0)
+    marks = side_marks(glob)
 
-    def count(n, said):
-        return '<span class="cote-nombre" title="%s">%d</span>' % (e(said), n) if n else ""
-
-    def link(href, sign_html, label, extra="", nom=None):
-        return ('<li%s><a class="cote-lien" href="%s" data-ici="%s">%s<span class="cote-mot">%s</span>%s</a></li>'
-                % ("" if nom is None else ' data-nom="%s"' % e(plain(nom)), e(href), e(href), sign_html, e(label), extra))
-    head = [link("/", ic("accueil"), _("Home"), count(waiting, _("%s to deal with") % plural(waiting, "thing", "things"))),
-            link("/statistiques", ic("stats"), _("Statistics"))]  # i18n-ok : adresse
-    rows = [link("/p/%s/" % p.get("slug", ""), sign(worst_kind(p.get("counts") or {}, p.get("coordinator"))), p.get("slug", ""),
-                 count(p.get("waiting", 0), _("%s to deal with") % plural(p.get("waiting", 0), "thing", "things")), nom=p.get("slug", ""))
+    def link(href, label, mark, nom=None):
+        sign_html, count, state = mark
+        return ('<li%s><a class="cote-lien" href="%s" data-ici="%s"%s>%s<span class="cote-mot">%s</span>%s</a></li>'
+                % ("" if nom is None else ' data-nom="%s"' % e(plain(nom)), e(href), e(href),
+                   ' data-etat="%s"' % e(state) if state else "", sign_html, e(label), count))
+    head = [link("/", _("Home"), marks["/"]),
+            link("/statistiques", _("Statistics"), (ic("stats"), "", ""))]  # i18n-ok : adresse
+    rows = [link("/p/%s/" % p.get("slug", ""), p.get("slug", ""), marks["/p/%s/" % p.get("slug", "")], nom=p.get("slug", ""))
             for p in sorted(glob.get("projects") or [], key=lambda p: str(p.get("slug", "")).lower())]  # un ordre qui ne bouge pas
     # La recherche de projets, dès qu'il y en a plusieurs : elle filtre la liste de la colonne à la frappe (et, sur
     # l'accueil, celle de la page, dont elle prend la place). Sans script, elle mène à l'accueil filtré (/?q=).
@@ -3057,10 +3115,13 @@ def bullet_list(lines):
 # ---------------------------------------------------------------------------
 # Accueil
 # ---------------------------------------------------------------------------
-def headline(counts, coordinators=0, broken=0):
+def headline(counts, coordinators=0, broken=0, more=0):
     """La phrase en tête de l'accueil. coordinators : combien de coordinateurs t'attendent ; broken : combien d'entre eux
-    se sont arrêtés sur une erreur."""
+    se sont arrêtés sur une erreur ; more : ce qui t'attend d'autre (un compte à reconnecter, la demande d'une session)."""
     waiting = counts.get("En attente de toi", 0)  # i18n-ok : groupe d'overview.json
+    if more:
+        n = waiting + coordinators + more
+        return _("1 thing is waiting for you.") if n == 1 else _("%d things are waiting for you.") % n
     if coordinators and waiting:
         return _("%d sessions are waiting for your reply.") % (waiting + coordinators)
     if broken and broken == coordinators:
@@ -3333,8 +3394,10 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
             total[c.get("group")] = total.get(c.get("group"), 0) + 1
             if c.get("group") == "En attente de toi":  # i18n-ok : groupe d'overview.json
                 waiting.append((p["slug"], c))
-    said = headline(total, len(stuck), sum(1 for _slug, waits in stuck if waits == "failed"))
-    if expired and all(waits == "failed" for _slug, waits in stuck) and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
+    # Une session qui demande une autorisation alors que le suivi ne l'a pas encore vue.
+    others = [(p["slug"], name) for p in projects for name in p.get("others") or ()]
+    said = headline(total, len(stuck), sum(1 for _slug, waits in stuck if waits == "failed"), len(others) + bool(expired))
+    if expired and all(waits == "failed" for _slug, waits in stuck) and not others and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
         said = _("The active account must be signed in again.")
     # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule.
     out = ['<div class="etat-du-moment accueil-tete"><h1>%s</h1><p>%s</p></div>'
@@ -3354,7 +3417,13 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
                      % (e(slug), "coordinateur" if can_act else "", sign("wait"), _("Coordinator"), ic("droite", "va-signe"),  # i18n-ok : adresse, noms de dessins
                         e(slug), _("waiting for a permission") if waits == "permission" else
                         _("stopped on an error") if waits == "failed" else _("waiting for your reply")))
-    for slug, c in waiting[:max(4 - len(stuck), 0)]:  # ce qui t'attend s'ouvre d'ici, en un toucher
+    for slug, name in others[:max(4 - len(stuck), 0)]:
+        first.append('<li><a class="ligne va" href="/p/%s/%s">%s<span class="ligne-titre fort">%s</span>%s'
+                     '<span class="ligne-statut">%s, %s</span></a></li>'
+                     % (e(slug), ("c/%s" % e(name) if name else "coordinateur") if can_act else "", sign("wait"),  # i18n-ok : adresse, nom de dessin
+                        e(name) or _("New session"), ic("droite", "va-signe"), e(slug), _("waiting for a permission")))
+    shown = waiting[:max(4 - len(stuck) - len(others), 0)]
+    for slug, c in shown:  # ce qui t'attend s'ouvre d'ici, en un toucher
         active = parse_time(c.get("activeAt")) or (c.get("startedAt") / 1000.0 if c.get("startedAt") else None)
         why = _("waiting for a permission") if "permission" in str(c.get("waitingFor") or "") else _("waiting for your reply")
         href = "/p/%s/c/%s" % (e(slug), e(c.get("name") or "")) if can_act else "/p/%s/" % e(slug)
@@ -3362,6 +3431,10 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
                      '<span class="ligne-statut">%s, %s</span></a></li>'
                      % (href, sign("wait"), e(c.get("title") or c.get("name") or ""),
                         nb(since(now - active)) if active else "", ic("droite", "va-signe"), e(slug), why))
+    rest = max(len(stuck) - 4, 0) + max(len(others) - max(4 - len(stuck), 0), 0) + len(waiting) - len(shown)
+    if rest:  # la liste s'arrête à quatre, le nombre annoncé non : la rangée du projet mène au reste
+        first.append('<li class="ligne">%s<span class="ligne-titre">%s</span></li>'
+                     % (sign("wait"), e(i18n.form(rest, "%d other thing is waiting for you", "%d other things are waiting for you") % rest)))
     if first:
         out.append('<ul class="panneau urgent">%s</ul>' % "".join(first))
     for kind, title, detail in banners:  # une annonce par panneau, teinté selon son genre
@@ -5029,6 +5102,8 @@ def waiting_word(c):
     if c.get("group") == "Chez le coordinateur" and c.get("relayHeld"):  # i18n-ok : groupe d'overview.json
         return '<span class="c-calme">%s</span> ' % e(_("%s: the coordinator is handling it, nothing for you to do.")
                                                      % _(RELAY_CAUSE.get(c.get("relay"), N_("To check"))))  # i18n-ok : vient de N_()
+    if c.get("group") == "Chez le coordinateur" and c.get("relayTold"):  # i18n-ok : groupe d'overview.json
+        return '<span class="c-calme">%s</span> ' % e(_("You answered the coordinator: it is taking care of it."))
     if c.get("group") == "Chez le coordinateur":  # i18n-ok : groupe d'overview.json
         return '<span class="c-calme">%s</span> ' % e(_("Handed to the coordinator: %s.") % _(RELAY_WHY.get(c.get("relay"), N_("to check"))))  # i18n-ok : vient de N_()
     if c.get("relayBack") and c.get("relayWhy"):

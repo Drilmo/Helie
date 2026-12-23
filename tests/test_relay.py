@@ -330,7 +330,7 @@ class TestListeDesSessions(unittest.TestCase):
             except StopIteration:
                 raise SystemExit  # la boucle n'arrête que les Exception
             F._SESS["lost"] = self.now - ago if ago else 0
-        with mock.patch.object(F, "waiting_items", lambda: self.items), mock.patch.object(F.time, "sleep", sleep), \
+        with mock.patch.object(F, "waiting_items", lambda held=False: self.items), mock.patch.object(F.time, "sleep", sleep), \
                 mock.patch.object(F, "NOTIFIED", os.path.join(self.tmp, "notified.json")), \
                 mock.patch.object(F, "notify_state", lambda: {"on": True}), mock.patch.object(F, "notify_config", lambda: {}), \
                 mock.patch.object(F, "_NOTIFY_FAIL", {"t": 0}), \
