@@ -89,8 +89,9 @@ class Base(unittest.TestCase):
             json.dump(data, f)
         return data
 
-    def toi(self, text, at):
-        path = os.path.join(self.coord, "children", "t4-a7", "TOI")
+    def toi(self, text, at, child="t4-a7"):
+        path = os.path.join(self.coord, "children", child, "TOI")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         os.utime(path, (at, at))
@@ -330,7 +331,7 @@ class TestListeDesSessions(unittest.TestCase):
             except StopIteration:
                 raise SystemExit  # la boucle n'arrête que les Exception
             F._SESS["lost"] = self.now - ago if ago else 0
-        with mock.patch.object(F, "waiting_items", lambda: self.items), mock.patch.object(F.time, "sleep", sleep), \
+        with mock.patch.object(F, "waiting_items", lambda held=False: self.items), mock.patch.object(F.time, "sleep", sleep), \
                 mock.patch.object(F, "NOTIFIED", os.path.join(self.tmp, "notified.json")), \
                 mock.patch.object(F, "notify_state", lambda: {"on": True}), mock.patch.object(F, "notify_config", lambda: {}), \
                 mock.patch.object(F, "_NOTIFY_FAIL", {"t": 0}), \
@@ -359,7 +360,7 @@ class TestRelais(Base):
         self.assertEqual(c["relay"], "merge_refused")
         with mock.patch.object(F.time, "time", return_value=LIBRE + 60):
             keys = [i["key"] for i in F.waiting_items()]
-        self.assertFalse([k for k in keys if k.endswith("/relais")], keys)
+        self.assertFalse([k for k in keys if "/relais" in k], keys)
         self.assertIn("Fusion refusée : le coordinateur s&#x27;en occupe, rien à faire", F.ui.waiting_word(c))
         self.assertIn("a choisi d'attendre", F.child_reason(c, False, SLUG)["text"])
         for ev in ("failed", "blocked", "waits_late"):  # la cause ne se lit jamais comme un échec du coordinateur
@@ -373,9 +374,9 @@ class TestRelais(Base):
         self.assertNotEqual(c["group"], "Chez le coordinateur")
         self.assertEqual(c["relayWhy"], "Il me faut ton accord pour forcer la fusion <b>.")
         with mock.patch.object(F.time, "time", return_value=ENDED + 10):
-            items = [i for i in F.waiting_items() if i["key"].endswith("/relais")]
+            items = [i for i in F.waiting_items() if "/relais" in i["key"]]
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["key"], "p/t4-a7/relais")
+        self.assertRegex(items[0]["key"], "^p/t4-a7/relais/[0-9a-f]{8}$")
         self.assertIn("Il me faut ton accord pour forcer la fusion <b>.", items[0]["body"])
         html = F.ui.waiting_word(c)
         self.assertIn("&lt;b&gt;", html)
@@ -488,7 +489,7 @@ class TestRelais(Base):
         self.assertIn("Fusion refusée", F.ui.waiting_word(c))
         self.assertIn("même après un rappel", F.child_reason(c, False, SLUG)["text"])
         with mock.patch.object(F.time, "time", return_value=DUE + 400):
-            items = [i for i in F.waiting_items() if i["key"] == "p/t4-a7/relais"]
+            items = [i for i in F.waiting_items() if i["key"] == "p/t4-a7/relais/00000000"]
         self.assertEqual(len(items), 1)
         self.assertIn("merge_refused".replace("merge_refused", "fusion refusée"), items[0]["body"])
         self.assertIn("resté sans suite après un rappel", items[0]["body"])

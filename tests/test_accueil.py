@@ -83,7 +83,7 @@ class Structure(unittest.TestCase):
         self.assertIn("1&nbsp;enfant attend ta réponse.", h)
 
     def test_reload_waits_for_an_open_account(self):
-        self.assertIn("details.compte[open]", ui.SCRIPT)
+        self.assertIn("details:not([data-k])", ui.SCRIPT)
         self.assertIn("deplie<120000", ui.SCRIPT)
 
 
@@ -213,7 +213,7 @@ class Accounts(unittest.TestCase):
 
     def test_active_relogin(self):
         acc = {"tool": True, "accounts": [account(1, 40, True, status="relogin_required")]}
-        self.assertIn("1&nbsp;enfant attend ta réponse.", home(acc=acc))     # ce qui t'attend passe d'abord dans le titre
+        self.assertIn("2&nbsp;choses t&#x27;attendent.", home(acc=acc))  # l'enfant et le compte : le nombre de la colonne
         h = home(acc=acc, projects=PROJECTS[1:])
         self.assertIn("Le compte actif doit être reconnecté.", h)
         self.assertIn('href="#comptes"', h)

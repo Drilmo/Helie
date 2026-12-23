@@ -7,6 +7,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- What you have already answered leaves "to deal with" right away, on every open page. The count in the left column and in
+  the top bar was only drawn when a page loaded, and followed the supervisor, which passes every minute: a child you had
+  just answered stayed there until you opened another page. Pages now read it again every five seconds, as soon as you
+  come back to them and when you send a message, and they take into account a message on its way, a permission you have
+  given and a session back at work.
+- A child the coordinator left to you leaves the list when you answer the coordinator, instead of waiting for the child to
+  have worked again. When several are left to you, only the ones your message names leave; a message that names none
+  counts when a single one was waiting. It comes back if the coordinator finishes its turn without putting the child back to
+  work.
+- A command such as `/context`, a scheduled task or a message Helie writes itself no longer passes for your answer, and a
+  command sent to the coordinator no longer hides the question it asked you.
+- The home page title, the left column, the top bar and the notifications count the same things. An account to sign in
+  again, a permission asked by a child the supervisor has not seen yet, and a pull request the coordinator leaves to you
+  were missing from some of them.
+- The notification about a permission asked by a brand new child opens that child, not the coordinator.
+- A second question from the coordinator about the same child sends its own notification.
+- A page that reloads itself no longer loses a form being sent, a text you typed or a panel you just opened, no longer asks
+  again for a slow page that is on its way, and stays in place while Helie is stopped or restarting. The home page updates
+  its title, its list and its projects in place.
+- When the session list cannot be read, what was already dealt with no longer comes back, and a restart of Helie keeps the
+  last good list.
+- With Python 3.9, an error while delivering a message no longer stops the delivery of all the next ones.
+
 ## [0.3.1] - 2026-12-22
 
 ### Fixed

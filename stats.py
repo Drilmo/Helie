@@ -1702,9 +1702,11 @@ def _signature(coord):
 
 def cached(coord, data, now, periode="7", stall_minutes=STALL_MINUTES):
     """project_stats avec cache : une entrée par (coord, periode), valable une minute tant que
-    events.log, overview.json et children/ ne changent pas."""
+    events.log, overview.json, children/ et l'état des enfants dans data ne changent pas."""
     p = _norm(periode)
-    key = (coord, p, int(now // 60), _signature(coord), i18n.lang())  # la langue : les textes sont déjà traduits
+    # L'état des enfants : le front le corrige de ce que le suivi n'a pas encore vu (une réponse que tu viens de donner).
+    kids = hash(tuple((c.get("name"), c.get("group")) for c in (data or {}).get("children") or [] if isinstance(c, dict)))
+    key = (coord, p, int(now // 60), _signature(coord), kids, i18n.lang())  # la langue : les textes sont déjà traduits
     with _LOCK:
         hit = _CACHE.get((coord, p))
         if hit and hit[0] == key:

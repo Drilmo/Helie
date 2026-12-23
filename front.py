@@ -49,6 +49,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import i18n  # noqa: E402,F401
@@ -800,6 +801,9 @@ def claude(args, cwd=None, timeout=60):
         return 127, str(exc)
 
 
+SHOWN_AGE = 15  # secondes : l'âge d'une liste des sessions encore assez fraîche pour ce que toutes les pages montrent
+
+
 def sessions(force=False, wait=True):
     """Toutes les sessions Claude Code de ce Mac (gardées 3 secondes).
 
@@ -808,12 +812,15 @@ def sessions(force=False, wait=True):
     (sessions_worker). Quand les sessions travaillent, cette commande met parfois dix secondes, et sur une
     machine chargée démarrer un fil en pleine requête en a déjà fait attendre une cinq. Seules attendent la
     commande : les actions (force), la toute première lecture, et une liste de plus d'une minute. wait=False : jamais,
-    pour ce que toutes les pages montrent."""
+    pour ce que toutes les pages montrent et relisent toutes les cinq secondes : elles se contentent d'une liste de 15
+    secondes, et gardent la dernière bonne quand la commande échoue (rien ne doit alors sembler réglé, ni revenir)."""
     with _SESS_LOCK:
         age = time.time() - _SESS["t"]
         if not force and (_SESS["t"] and age < 60 or not wait):
-            if age >= 3:
-                _SESS_WANT.set()
+            if age >= (3 if wait else SHOWN_AGE) and not _SESS.get("reading"):
+                _SESS_WANT.set()  # une lecture déjà en route suffit : la redemander en lançait une seconde pour rien
+            if not wait and _SESS.get("lost") and time.time() - _SESS["lost"] < 600:
+                return _SESS.get("good") or []
             return _SESS["data"]
     return read_sessions()
 
@@ -830,7 +837,7 @@ def sessions_recall():
             kept = read_json(SESSIONS_KEPT)
             if isinstance(kept, list):
                 with _SESS_LOCK:
-                    _SESS["data"], _SESS["t"] = kept, time.time() - 5
+                    _SESS["data"], _SESS["good"], _SESS["t"] = kept, kept, time.time() - SHOWN_AGE
     except OSError:
         pass
     _SESS_WANT.set()
@@ -850,6 +857,8 @@ def sessions_worker():
 
 def read_sessions():
     began = time.time()
+    with _SESS_LOCK:
+        _SESS["reading"] = True
     try:
         rc, out = claude(["agents", "--json", "--all"], timeout=30)
         if time.time() - began > 3:  # trace dans le journal du front : c'est la seule commande qu'une page peut attendre
@@ -864,11 +873,15 @@ def read_sessions():
             # lost : depuis quand la commande échoue (machine chargée, délai dépassé), 0 si elle répond. La liste est alors
             # vide, et doit le rester : sur une liste périmée, on arrêterait une session au travail pour lui écrire.
             _SESS["lost"] = (_SESS.get("lost") or _SESS["t"]) if rc and not data else 0
+            good = not _SESS["lost"]
+            if good:  # from : l'instant où cette liste a été demandée ; un échec ne la rajeunit pas
+                _SESS["good"], _SESS["from"] = data, began
         try:  # gardée sur le disque : après un redémarrage du front, la première page n'attend pas la commande
             tmp = SESSIONS_KEPT + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            os.replace(tmp, SESSIONS_KEPT)
+            if good:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                os.replace(tmp, SESSIONS_KEPT)
         except OSError:
             pass
         return data
@@ -1037,6 +1050,9 @@ class TailReader:
         self.finish()
 
 
+INTERRUPTED = "[Request interrupted by user"  # la ligne que Claude Code écrit quand on coupe un tour
+
+
 class ThreadReader(TailReader):
     """La conversation d'une session : les éléments de son fil, ses tâches, et ce qu'elle fait en ce moment."""
 
@@ -1049,6 +1065,8 @@ class ThreadReader(TailReader):
         self.items, self.tools, self.began = [], [], 0  # began : l'heure de la première action du groupe en cours
         self.tasks, self.creating = {}, {}  # les tâches que la session s'est données : identifiant -> {text, state}
         self.asked = []  # l'heure de chaque message que tu lui as écrit
+        self.ends = []  # l'heure de la fin de chacun de ses tours
+        self.taken = 0  # l'heure du dernier message qui l'a mise au travail (une commande « / » de Claude Code n'en est pas un)
         # Ce qu'elle fait : les outils lancés dont le résultat n'est pas encore revenu (identifiant -> libellé), et
         # l'heure du dernier message reçu, qui ouvre son tour ; ended : l'heure où son tour s'est terminé (elle a
         # répondu, et n'a plus rien en route dans la conversation), 0 tant qu'il dure.
@@ -1096,6 +1114,7 @@ class ThreadReader(TailReader):
             self.ended = 0
         elif (kind == "assistant" or (kind == "system" and o.get("subtype") == "turn_duration")) and not self.ended:
             self.ended = stamp_seconds(o.get("timestamp")) or time.time()
+            self.ends.append(self.ended)
         if kind == "assistant" and isinstance(content, list):
             for block in content:
                 if not isinstance(block, dict):
@@ -1144,9 +1163,14 @@ class ThreadReader(TailReader):
         if got:
             self.flush_tools()
             self.items.append({"role": got[0], "who": got[1], "text": got[2], "at": stamp_seconds(o.get("timestamp"))})
-            if got[0] == "me" and not (text or "").lstrip().startswith("<command-name>"):
+            local = (text or "").lstrip().startswith(("<command-name>", INTERRUPTED))
+            if (text or "").lstrip().startswith(INTERRUPTED):  # tu as coupé son tour : il est fini
+                self.ends.append(stamp_seconds(o.get("timestamp")) or time.time())
+            if got[0] == "me" and not local:
                 # une commande de Claude Code (/context, /compact…) n'est pas une consigne ; un skill tapé en est une
                 self.asked.append(stamp_seconds(o.get("timestamp")))
+            if text is not None and got[0] != "out" and not local:
+                self.taken = stamp_seconds(o.get("timestamp")) or self.taken
             self.turn_at, self.running = stamp_seconds(o.get("timestamp")) or self.turn_at, {}
 
 
@@ -1737,6 +1761,31 @@ def wants_permission(s):
     return bool(s.get("pid") and s.get("status") != "idle")
 
 
+def asked_before_command(s):
+    """Vrai si une commande « / » (/context, /compact…) a remis au travail, sans qu'aucun tour ne tourne, une session qui
+    attendait ta réponse : elle l'attend toujours. Le suivi fait de même pour les enfants (state_before_command)."""
+    if s.get("state") != "working" or s.get("status") == "busy" or not JOB_ID.match(str(s.get("id") or "")):
+        return False
+    reader = thread_reader(conversation_path(s.get("sessionId")))[0]
+    if not reader or (reader.turn_at or 0) <= (reader.taken or 0):
+        return False
+    try:
+        with open(os.path.join(CLAUDE_HOME, "jobs", s["id"], "timeline.jsonl"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and o.get("state"):
+            return o["state"] == "blocked"
+    return False
+
+
 def coordinator_waits(root, live, coord, data, wait=True):
     """(ce que le coordinateur attend de toi : "permission", "answer", "failed" s'il s'est arrêté sur une erreur et qu'il
     faut le relancer, ou "" s'il n'attend rien ; vrai si le front a déjà reçu sa demande). live : les demandes reçues
@@ -1749,10 +1798,12 @@ def coordinator_waits(root, live, coord, data, wait=True):
         return "permission", True
     if broke_down(s, coord):
         return "failed", False
-    if activity_of(s) != "blocked" or os.path.exists(os.path.join(coord, "PAUSED")):
+    if os.path.exists(os.path.join(coord, "PAUSED")) or not (activity_of(s) == "blocked" or asked_before_command(s)):
         return "", False
     if wants_permission(s):
         return "permission", False
+    if replied(coord, s):
+        return "", False  # ta réponse part, ou vient d'arriver : il s'y met
     return "" if told_by_child(coord, s, data) else "answer", False
 
 
@@ -1767,6 +1818,14 @@ def broke_down(s, coord):
     Projet en pause : faux, sa reprise attend que tu lèves la pause."""
     return (stopped_on_error(s) and not os.path.exists(os.path.join(coord, "PAUSED"))
             and not on_its_way(coord, "coordinateur"))
+
+
+def reply_on_way(coord, who):
+    """Comme on_its_way, pour une réponse : une commande « / » (/context, /compact…) n'en est pas une."""
+    now = time.time()
+    return any(not command_word(r["text"])
+               and (r["state"] in ("queued", "delivering", "sending") or (r["state"] == "sent" and now - (r.get("sent_at") or 0) < BOX_NEXT))
+               for r in outbox(coord).get(who) or [])
 
 
 def on_its_way(coord, who):
@@ -1798,6 +1857,12 @@ def resume_coordinator(root, coord):
 def is_wake(text):
     """Ce texte est-il un message du front qui remet au travail une session arrêtée ? Projet en pause : il attend."""
     return is_resume(text) or text in (TASK_TEXT, BROKE_TEXT, _(TASK_TEXT), _(BROKE_TEXT))  # i18n-ok : textes venus de N_()
+
+
+def replied(coord, s):
+    """Vrai si une réponse part vers le coordinateur, ou vient de lui arriver, alors que la liste des sessions le dit encore
+    en attente. s : sa session."""
+    return reply_on_way(coord, "coordinateur") or took_up(s.get("sessionId"), (_SESS.get("from") or time.time()) - SEEN_LAG)
 
 
 def told_by_child(coord, s, data):
@@ -1911,16 +1976,75 @@ def box_drop(coord, who, ids):
     return box_edit(coord, who, change)
 
 
-def box_add(coord, who, text, typed=None, files=(), send_id=""):
+def sent_path(coord):
+    return os.path.join(coord, "outbox.sent.json")
+
+
+def sent_log(coord, who):
+    """Les derniers messages partis du front vers ce destinataire : [{text, at (l'heure où il a été écrit), auto}]."""
+    data = read_json(sent_path(coord))
+    rows = data.get(who) if isinstance(data, dict) else None
+    return [r for r in rows if isinstance(r, dict) and r.get("text")] if isinstance(rows, list) else []
+
+
+def sent_note(coord, who, text, auto):
+    """Retient un message qui part. auto : le front l'écrit lui-même (une tâche planifiée, une consigne) ; ce n'est pas
+    une réponse de toi, alors que la conversation le montre comme un message de toi."""
+    text = flat(text)
+    with _BOX_LOCK:
+        data = read_json(sent_path(coord))
+        data = data if isinstance(data, dict) else {}
+        row = {"text": text[:200], "size": len(text), "at": time.time(), "auto": bool(auto)}
+        data[who] = (sent_log(coord, who) + [row])[-SENT_KEEP:]
+        try:
+            with open(sent_path(coord) + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(sent_path(coord) + ".tmp", sent_path(coord))
+        except OSError:
+            pass  # sans cette trace, un message compte comme écrit par toi au moment où il arrive
+
+
+def sent_parts(sent, text, at):
+    """De quels messages partis du front (sent_log) est fait ce texte, arrivé à l'instant at : [(message, son texte)]. Ils
+    partent parfois à plusieurs, bout à bout. None s'il ne se découpe pas ainsi : il a été tapé ailleurs."""
+    rows = sorted((r for r in reversed(sent) if (r.get("at") or 0) <= at + 5), key=lambda r: -(r.get("size") or len(r["text"])))
+    seen, todo = set(), [(0, None)]  # chaque départ possible n'est essayé qu'une fois : les plus longs, puis les plus récents
+    while todo:
+        pos, chain = todo.pop()
+        if pos in seen:
+            continue
+        seen.add(pos)
+        nexts = []
+        for r in rows:
+            end = pos + (r.get("size") or len(r["text"]))
+            if not text.startswith(r["text"], pos) or end > len(text) or text[end:end + 1] not in ("", " "):
+                continue
+            link = (r, text[pos:end], chain)
+            if end == len(text):
+                out = []
+                while link:
+                    out.insert(0, link[:2])
+                    link = link[2]
+                return out
+            nexts.append((end + 1, link))
+        todo.extend(reversed(nexts))
+    return None
+
+
+SENT_KEEP = 40  # messages retenus par destinataire
+
+
+def box_add(coord, who, text, typed=None, files=(), send_id="", auto=False):
     """Met un message dans la file de son destinataire et réveille la remise. Renvoie son identifiant : celui que la
-    page a choisi, pour qu'un envoi répété après une coupure du réseau ne parte pas deux fois."""
+    page a choisi, pour qu'un envoi répété après une coupure du réseau ne parte pas deux fois. auto : voir sent_note."""
     send_id = send_id if SEND_ID.match(send_id or "") else secrets.token_hex(6)
 
     def change(rows):
         if send_id in _BOX_DONE or any(r["id"] == send_id for r in rows):
             return  # déjà pris
         rows.append({"id": send_id, "text": text, "typed": text if typed is None else typed, "files": list(files),
-                     "at": time.time(), "state": "queued"})
+                     "at": time.time(), "state": "queued", "auto": bool(auto)})
+        sent_note(coord, who, text, auto)
     box_edit(coord, who, change)
     _BOX_WAKE.set()
     return send_id
@@ -2181,7 +2305,7 @@ def outbox_worker():
         except Exception as exc:  # la boucle ne doit jamais s'arrêter ; une erreur qui revient n'est notée qu'une fois
             if str(exc) != told:
                 told = str(exc)
-                print(_("message delivery: %s") % "".join(traceback.format_exception(exc)[-3:]).strip(),
+                print(_("message delivery: %s") % "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-3:]).strip(),
                       file=sys.stderr, flush=True)
 
 
@@ -2191,7 +2315,7 @@ def stalled_child(coord, who):
     return who != "coordinateur" and any(c.get("name") == who and c.get("stalledFor") for c in data.get("children") or [])
 
 
-def post_message(root, coord, who, text, typed=None, files=(), send_id=""):
+def post_message(root, coord, who, text, typed=None, files=(), send_id="", auto=False):
     """Écrit à une session du projet, le coordinateur ou un enfant par son nom : le message entre dans sa file, la
     remise se fait à part (outbox_worker). Renvoie (réussi, explication, identifiant du message)."""
     def find(force):
@@ -2206,7 +2330,7 @@ def post_message(root, coord, who, text, typed=None, files=(), send_id=""):
         return False, _("There is no session to write to."), ""
     if act == "terminal":
         return False, STATUS_TEXT["terminal"], ""
-    sid = box_add(coord, who, text, typed, files, send_id)
+    sid = box_add(coord, who, text, typed, files, send_id, auto)
     if act == "busy" and not stalled_child(coord, who):
         return True, _("It is working: your message will go out as soon as it has finished its turn."), sid
     return True, _("Message on its way."), sid
@@ -2214,7 +2338,7 @@ def post_message(root, coord, who, text, typed=None, files=(), send_id=""):
 
 def say(root, coord, who, text):
     """Comme post_message, pour les envois du front lui-même (consignes, tâches planifiées) : (réussi, explication)."""
-    ok, why, _sid = post_message(root, coord, who, text)
+    ok, why, _sid = post_message(root, coord, who, text, auto=True)
     return ok, why
 
 
@@ -2512,11 +2636,128 @@ def answer_ask(slug, session_id, ask_id, behavior, message=""):
     return True
 
 
-def with_asks(slug, data):
-    """La vue d'ensemble d'un projet, corrigée des demandes arrivées depuis la dernière passe du suivi, et de ce que
-    le coordinateur a pris en charge."""
+SEEN_LAG = 10  # secondes : l'état d'une session peut dater d'autant quand la liste qui le donne est enfin écrite
+
+
+def sessions_since(coord, blind=False):
+    """Les sessions, par identifiant, si leur liste a été demandée après la dernière passe du suivi ; {} sinon : une liste
+    plus ancienne que overview.json n'a rien à lui apprendre, et en l'absence de liste on ne corrige rien. blind : cette
+    passe n'a pas pu lire les sessions, notre dernière liste vaut mieux."""
+    rows = sessions(wait=False)
+    try:
+        if not blind and (_SESS.get("from") or 0) <= os.path.getmtime(os.path.join(coord, "overview.json")):
+            return {}
+    except OSError:
+        return {}
+    return {s["sessionId"]: s for s in rows if isinstance(s, dict) and s.get("sessionId")}
+
+
+def took_up(sid, since):
+    """Vrai si la conversation de cette session montre un message arrivé après l'instant since, et le tour qu'il a ouvert
+    encore en cours : elle s'y est mise. La liste des sessions, elle, met plusieurs secondes à le dire."""
+    path = conversation_path(sid)
+    try:
+        if os.stat(path).st_mtime <= since:
+            return False  # rien n'y est arrivé depuis : inutile de la lire
+    except (OSError, TypeError):
+        return False
+    reader = thread_reader(path)[0]
+    return bool(reader and (reader.taken or 0) > since and not (reader.ends and reader.ends[-1] > reader.taken))
+
+
+def group_for(c):
+    """Le groupe d'un enfant d'après son état : la règle du suivi, group_of dans coord/overview.py (test_waiting vérifie
+    qu'elles disent la même chose)."""
+    pr, state, waits, ask = c.get("pr") or {}, c.get("state"), c.get("waits"), c.get("ask")
+    if c.get("resolved") or c.get("cleaned") or pr.get("state") in ("MERGED", "CLOSED"):
+        return "Résolu"  # i18n-ok : identifiant (groupe d'overview.json)
+    if c.get("paused") and state not in ("working", "blocked", "failed") and not ask:
+        return "En pause"
+    if c.get("yours"):
+        state, waits = "stopped", None
+    if waits in ("pending", "merged") and state not in ("working", "failed") and not ask:
+        return "Attend une autre PR"  # i18n-ok : identifiant (groupe d'overview.json)
+    if (waits in ("closed", "late") and state != "working") or state in ("blocked", "failed") or ask:
+        return "En attente de toi"  # i18n-ok : identifiant (groupe d'overview.json)
+    if state == "working":
+        return "En cours"
+    if pr.get("state") == "OPEN":
+        if c.get("mergeError"):
+            return "En attente de toi"  # i18n-ok : identifiant (groupe d'overview.json)
+        merging = pr.get("review") == "APPROVED" or (c.get("autoMerge") and pr.get("checks") != "échec"  # i18n-ok : identifiant (état des vérifications d'overview.json)
+                                                     and pr.get("review") != "CHANGES_REQUESTED")
+        return "En cours de fusion" if merging else "Prêt pour relecture"  # i18n-ok : identifiants (groupes d'overview.json)
+    return "Arrêté" if state == "stopped" else "Pas encore lancé" if state is None else "Inactif"  # i18n-ok : identifiants (groupes d'overview.json)
+
+
+def answered_child(c, s, on_way, paused, by_hand, pausing):
+    """Un enfant que le suivi dit en attente, tel qu'il est maintenant. s : sa session, lue après le suivi, ou None ;
+    on_way : une réponse part vers lui, ou vient de lui arriver ; paused, by_hand : ses marques PAUSED et STOPPED ;
+    pausing : la pause du projet est en train de l'arrêter."""
+    done = bool(c.get("ask"))  # sa demande d'autorisation n'est plus là : tu y as répondu
+    if done:
+        c = dict(c, ask=None, waitingFor=None if c.get("waitingFor") == "permission" else c.get("waitingFor"))
+    state, now = c.get("state"), (s or {}).get("state")
+    said = s.get("waitingFor") if now == "blocked" else c.get("waitingFor") if state == "blocked" else None
+    window = "permission" in str(said or "")  # une fenêtre d'autorisation : un message n'y répond pas
+    if pausing:
+        return dict(c, group="En pause", paused=True, waitingFor=None)
+    if ((now == "working" and s.get("status") == "busy") or (on_way and not window)
+            or (done and state == "working" and now not in ("blocked", "failed"))):
+        return dict(c, group="En cours", state="working", waitingFor=None)
+    if state not in ("blocked", "failed") or now not in ("done", "stopped"):
+        return c
+    if now == "stopped" and not paused and not by_hand:
+        return c  # ni la pause ni toi (un changement de mode, une panne) : le suivi dira ce qu'il devient
+    c = dict(c, state=now, status=s.get("status"), waitingFor=None, paused=paused, yours=by_hand and now == "stopped" and not paused)
+    return dict(c, group=group_for(c))
+
+
+def with_answers(slug, data, live):
+    """La vue d'ensemble, sans les attentes auxquelles tu as déjà répondu. Le suivi ne repasse que chaque minute : sans
+    cela, un enfant à qui tu viens d'écrire restait compté dans ce qui t'attend, sur toutes les pages sauf la sienne."""
+    coord = dict(projects()).get(slug)
+    if not coord or not isinstance(data, dict) or not isinstance(data.get("children"), list):
+        return data
+
+    def mtime(*parts):
+        try:
+            return os.path.getmtime(os.path.join(coord, *parts))
+        except OSError:
+            return 0
+    written = mtime("overview.json")
+    # updated : le début de la passe, qui lit les sessions d'abord et n'écrit la vue qu'à la fin. Il est à l'heure locale,
+    # sans décalage : borné par la date du fichier, l'heure d'hiver ne le recule pas d'une heure.
+    passed = max(event_epoch({"t": data.get("updated")}), written - 600) if data.get("updated") else written
+    held, seen, kids, root = mtime("PAUSED"), None, [], project_roots().get(slug)
+    blind = data.get("sessions_available") is False  # cette passe n'a pas pu lire les sessions : elle répète la précédente
+    hard = bool(held) and not read_text(os.path.join(coord, "PAUSED")).startswith("soft")
+    for c in data["children"]:
+        name = str(c.get("name") or "") if isinstance(c, dict) else ""
+        waits = name and c.get("group") in ("En attente de toi", "Prêt pour relecture")  # i18n-ok : identifiants (groupes d'overview.json)
+        if waits and blind and not c.get("sessionId") and root:
+            c = dict(c, sessionId=(find_session(root, name, wait=False) or {}).get("sessionId"))
+        if waits and c.get("sessionId") not in live:
+            sid = c.get("sessionId")
+            seen = sessions_since(coord, blind) if seen is None else seen
+            s, paused = seen.get(sid), mtime("children", name, "PAUSED")
+            # Dit bloqué par une liste plus récente que le message : c'est une nouvelle question, pas celle d'avant.
+            since = max(passed, _SESS.get("from") or 0) if s and s.get("state") == "blocked" else passed
+            on_way = not held and (reply_on_way(coord, name) or bool(sid) and took_up(sid, since - SEEN_LAG))
+            c = answered_child(c, s, on_way, bool(paused), bool(mtime("children", name, "STOPPED")), hard and paused > written)
+        kids.append(c)
+    return dict(data, children=kids)
+
+
+def with_asks(slug, data, wait=True):
+    """La vue d'ensemble d'un projet, corrigée des demandes arrivées depuis la dernière passe du suivi, de tes réponses,
+    et de ce que le coordinateur a pris en charge. wait : d'abord relire la liste des sessions si elle a plus d'une minute.
+    Tout part ensuite de la même liste, pour que deux endroits de la page ne se contredisent pas."""
+    root = project_roots().get(slug) if wait else None
+    if root:
+        coordinator_session(root)
     live = asks_of(slug)
-    data = with_relay(slug, data)
+    data = with_relay(slug, with_answers(slug, data, live))
     if not live or not isinstance(data, dict):
         return data, live
     data = dict(data)
@@ -4513,13 +4754,19 @@ def went_to_queue(why):
     return any(w in str(why) for w in QUEUED_WORDS)
 
 
+def start_with(root, coord, text):
+    """Démarre le coordinateur avec une consigne écrite par le front : ce n'est pas une réponse de toi (sent_note)."""
+    sent_note(coord, "coordinateur", text, True)
+    return start_coordinator(root, text)
+
+
 def to_coordinator(root, coord, text):
     """Envoie une consigne au coordinateur, en le démarrant s'il ne tourne pas. Renvoie (réussi, ce qui s'est passé)."""
     act = activity_of(coordinator_session(root, force=True))
     if act == "terminal":
         return False, STATUS_TEXT["terminal"]
     if act == "none":
-        ok, why = start_coordinator(root, text)
+        ok, why = start_with(root, coord, text)
         return ok, _("Coordinator started with this instruction.") if ok else why
     ok, why = say(root, coord, "coordinateur", text)  # i18n-ok : identifiant (destinataire)
     if ok and went_to_queue(why):
@@ -5032,14 +5279,14 @@ def relay_states(rows, seen, batches, children, now, coord):
     return out
 
 
-def relay_inputs(coord, root, data):
+def relay_inputs(coord, root, data, wait=True):
     """(rows, seen, batches, [(enfant, événement)]) pour relay_states ; None s'il n'y a personne à qui remettre."""
     if (not isinstance(data, dict) or not isinstance(data.get("children"), list) or not data["children"]
             or os.path.exists(os.path.join(coord, "PAUSED"))):
         return None  # en pause, le front ne remet rien au coordinateur
     watch = config_line(root, "PR_WATCH") == "on"
     todo = [(c, ev) for c in data["children"] for ev in [relay_event(c, watch)] if ev]
-    if not todo or activity_of(coordinator_session(root)) in ("none", "terminal"):
+    if not todo or activity_of(coordinator_session(root, wait=wait)) in ("none", "terminal"):
         return None  # personne à qui le remettre : c'est à toi
     rows, seen = event_rows(coord)
     batches = read_json(relay_path(coord))
@@ -5049,18 +5296,124 @@ def relay_inputs(coord, root, data):
     return rows, seen, batches, todo
 
 
+TOLD_MAX = 900  # secondes : au-delà, ce que tu as répondu au coordinateur est de nouveau à toi, même s'il travaille encore
+# Le début de ce que coord/start-coordinator.sh écrit lui-même au coordinateur, dans les deux langues (test_waiting le vérifie).
+SERVICE_TEXTS = ("Your session has been relaunched in a copy", "Ta session a été relancée dans une copie",  # i18n-ok : débuts de messages reconnus
+                 "Your session stopped on an error", "Ta session s'est arrêtée sur une erreur",  # i18n-ok : débuts de messages reconnus
+                 "Start: read the project configuration", "Démarre : lis la configuration")  # i18n-ok : débuts de messages reconnus
+
+
+def told_coordinator(coord, root, since):
+    """Ce que tu as écrit au coordinateur après l'instant since, et dont il s'occupe : [(quand, texte)]. Un message y est
+    tant qu'il part, tant que le tour qu'il a ouvert dure (TOLD_MAX au plus), et RELAY_GRACE après, le temps qu'un enfant
+    relancé soit vu au travail. Une commande « / », un message automatique du front ou de ses scripts n'en sont pas ; un
+    message écrit avant since et remis après non plus. Tapé dans un terminal, il compte."""
+    now, out = time.time(), []
+    for r in outbox(coord).get("coordinateur") or []:
+        if ((r.get("at") or 0) >= since and not r.get("auto") and not command_word(r["text"])
+                and (r["state"] in ("queued", "delivering", "sending")
+                     or (r["state"] == "sent" and now - (r.get("sent_at") or 0) < BOX_NEXT))):
+            out.append((r["at"], own_words(r["text"])))
+    s = coordinator_session(root, wait=False)
+    reader = thread_reader(conversation_path((s or {}).get("sessionId")))[0]
+    if not reader:
+        return out
+    sent, asked, busy = sent_log(coord, "coordinateur"), set(reader.asked), activity_of(s) == "busy"
+    mine = [(it.get("at") or 0, flat(it.get("text"))) for it in list(reader.items) if it.get("role") == "me"]
+    for at, text in reversed(mine):
+        if at and at < since:
+            break
+        if at not in asked or is_wake(text) or text.startswith(SERVICE_TEXTS):
+            continue
+        end = next((t for t in reader.ends if t > at), 0)  # la fin du tour que ce message a ouvert
+        if now - end > RELAY_GRACE if end else now - at > (TOLD_MAX if busy else RELAY_GRACE):
+            continue
+        # Déjà arrivé plus haut dans le fil, un envoi du front n'est pas ce message-ci : tu as retapé « oui » ailleurs.
+        parts = sent_parts([r for r in sent if not any((r.get("at") or 0) - 5 <= t < at and r["text"] in said for t, said in mine)], text, at)
+        out += ([(at, own_words(text))] if parts is None else
+                [(r["at"], own_words(part)) for r, part in parts if not r.get("auto") and (r.get("at") or 0) >= since])
+    return out
+
+
+def own_words(text):
+    """Un message ramené sur une ligne, sans la liste des pièces jointes que le front lui ajoute."""
+    return flat(text).split(ATTACH_HEAD, 1)[0].strip()
+
+
+def cited(text, children):
+    """Les noms des enfants dont ce message parle : il cite leur nom ou leur titre, en entier. Un seul mot courant
+    (« front », « Tarif ») ne compte que désigné : « pour front », « front : oui », « "front" ». Un titre contenu dans
+    celui d'un autre enfant, cité au même endroit, ne compte pas."""
+    low, spans = text.casefold(), []
+    for c in children:
+        for word in {flat(c.get("name")).casefold(), flat(c.get("title")).casefold()} - {""}:
+            for m in re.finditer(r"(?<![\w-])%s(?![\w-])" % re.escape(word), low):
+                if (not word.isalpha() or re.match(r"\s*[:=»\"”`]", low[m.end():])
+                        or re.search(r"(?:(?<!\w)(?:pour|for)\s+|[«\"“`]\s*)$", low[:m.start()])):  # i18n-ok : lit les deux langues
+                    spans.append((m.start(), m.end(), c["name"]))
+    return {name for lo, hi, name in spans
+            if not any(a <= lo and hi <= b and b - a > hi - lo and other != name for a, b, other in spans)}
+
+
+def left_then(coord, c, rows, at):
+    """Vrai si cet enfant, qui ne t'est plus laissé, l'était (ou l'était peut-être) à l'instant at."""
+    name = c["name"]
+    try:
+        toi = os.stat(os.path.join(coord, "children", name, "TOI")).st_mtime
+    except (OSError, ValueError):
+        toi = 0
+    log = [(event_epoch(r), r.get("event")) for r in rows if isinstance(r, dict) and r.get("child") == name]
+    if toi > at:  # laissé de nouveau depuis : le fichier ne dit plus ce qu'il en était
+        return any(t <= at for t, _ev in log)
+    since = max([t for t, ev in log if ev == "rappel" and t <= at] + [toi])
+    if not since or any(since < t <= at and ev in RELAY_WORK for t, ev in log):
+        return False
+    reader = thread_reader(conversation_path(c.get("sessionId")))[0]  # relancé avant ton message, il ne t'attendait plus
+    return not (reader and any(since < (it.get("at") or 0) <= at and it.get("role") in ("me", "peer", "sys") for it in list(reader.items)))
+
+
+def told_children(coord, root, left, children, rows):
+    """Parmi les enfants que le coordinateur t'a laissés, ceux dont tu viens de lui parler. left : [(enfant, depuis quand)] ;
+    children : tous ceux du projet ; rows : le journal. Chaque message vaut pour ceux qu'il cite ; s'il n'en cite aucun,
+    pour le seul qui t'attendait quand tu l'as écrit. Dans le doute, ils restent : chacun partira une fois relancé."""
+    said = told_coordinator(coord, root, min(since for _c, since in left)) if left else []
+    told, known = set(), [c for c in children if isinstance(c, dict) and c.get("name")]
+    here = {c["name"] for c, _since in left}
+    for at, text in sorted(said):
+        named = cited(text, [c for c in known if c.get("group") != "Résolu"])  # i18n-ok : identifiant (groupe d'overview.json)
+        still = {c["name"] for c, since in left if since <= at and c["name"] not in told}
+        if named:
+            told |= still & named
+        elif len(still) == 1 and not any(left_then(coord, c, rows, at) for c in known if c["name"] not in here):
+            told |= still
+    return told
+
+
+def left_at(coord, name, st, rows):
+    """Quand cet enfant t'est revenu : l'heure du fichier TOI du coordinateur, ou celle du rappel resté sans suite."""
+    if st["state"] == "rendu":
+        return event_epoch(rows[st["remind"]])
+    try:
+        return os.stat(os.path.join(coord, "children", name, "TOI")).st_mtime
+    except OSError:
+        return time.time()
+
+
 def with_relay(slug, data):
-    """La vue d'ensemble, où un enfant dont le coordinateur s'occupe passe « Chez le coordinateur »."""
+    """La vue d'ensemble, où un enfant dont le coordinateur s'occupe passe « Chez le coordinateur ». Elle part de la liste
+    des sessions déjà connue (voir with_asks)."""
     if not isinstance(data, dict) or not isinstance(data.get("children"), list) or not data["children"]:
         return data
     coord, root = dict(projects()).get(slug), project_roots().get(slug)
     if not coord or not root:
         return data
-    inputs = relay_inputs(coord, root, data)
+    inputs = relay_inputs(coord, root, data, wait=False)
     if not inputs:
         return data
     rows, seen, batches, todo = inputs
     states = relay_states(rows, seen, batches, todo, time.time(), coord)
+    told = told_children(coord, root, [(c, left_at(coord, c["name"], states[c["name"]], rows)) for c, _ev in todo
+                                       if (states.get(c["name"]) or {}).get("state") in ("toi", "rendu")], data["children"], rows)
     kids = []
     for c in data["children"]:
         st = states.get(c.get("name")) if isinstance(c, dict) else None
@@ -5068,8 +5421,10 @@ def with_relay(slug, data):
             c = dict(c, group="Chez le coordinateur", relay=st["ev"])  # i18n-ok : identifiant (groupe d'overview.json)
         elif st and st["state"] in ("attend", "rappel_du"):  # i18n-ok : identifiant (état)
             c = dict(c, group="Chez le coordinateur", relay=st["ev"], relayHeld=True)  # il a choisi d'attendre ; i18n-ok : identifiant (groupe d'overview.json)
+        elif st and st["state"] in ("toi", "rendu") and c["name"] in told:
+            c = dict(c, group="Chez le coordinateur", relay=st["ev"], relayTold=(st["state"] == "toi" and st["why"]) or True)  # tu lui as répondu ; i18n-ok : identifiant (groupe d'overview.json)
         elif st and st["state"] in ("toi", "rendu"):
-            c = dict(c, relay=st["ev"], relayBack=True)  # il te le laisse
+            c = dict(c, group="En attente de toi", relay=st["ev"], relayBack=True)  # il te le laisse ; i18n-ok : identifiant (groupe d'overview.json)
             if st["state"] == "rendu":
                 c["relayFrom"] = "rappel"  # resté sans suite même après un rappel : il ne te le laisse pas, c'est le front
             elif st["why"]:
@@ -5355,10 +5710,43 @@ def public_url():
     return "" if on != "on" else "https://%s%s" % (dns, "" if port == "443" else ":" + port)
 
 
-def waiting_items():
+def asking_child(coord, sid):
+    """Le nom de l'enfant dont la session sid demande une autorisation alors que le suivi ne l'a pas encore vue ; "" si ce
+    n'est pas un enfant, None si la liste des sessions ne la montre pas encore."""
+    s = next((s for s in sessions(wait=False) if isinstance(s, dict) and s.get("sessionId") == sid), None)
+    if s is None:
+        return None
+    name = str(s.get("name") or "")
+    return name if child_dir(coord, name) else ""
+
+
+def attention(slug, coord, root, data, wait=True):
+    """Ce qui attend ta réponse dans un projet : ses enfants, son coordinateur, et les sessions que le suivi n'a pas encore
+    vues. L'accueil, la colonne de gauche, la barre du haut et les notifications partent tous d'ici : ils ne peuvent
+    pas se contredire. data : sa vue d'ensemble, telle que le suivi l'a écrite ; wait : voir with_asks."""
+    data, live = with_asks(slug, data, wait)
+    kids = [c for c in (data or {}).get("children") or [] if isinstance(c, dict)]
+    waits, asked = coordinator_waits(root, live, coord, data, wait=False) if root else ("", False)
+    lead = (coordinator_session(root, wait=False) or {}).get("sessionId") if asked else None
+    known = {c.get("sessionId") for c in kids}
+    others = [(sid, asking_child(coord, sid)) for sid in live if sid not in known and sid != lead] if root else []
+    names = [str(c.get("name") or "") for c in kids if c.get("group") == "En attente de toi"]  # i18n-ok : identifiant (groupe d'overview.json)
+    counts = {}
+    for c in kids:
+        counts[c.get("group")] = counts.get(c.get("group"), 0) + 1
+    return {"data": data, "live": live, "coordinator": waits, "asked": asked, "lead": lead, "others": others, "counts": counts,
+            "waiting": len(names) + len(others) + (1 if waits else 0),
+            "who": sorted(names) + [waits] + sorted(sid for sid, _name in others)}
+
+
+def waiting_items(held=False):
     """Ce qui t'attend, tous projets confondus. Chaque chose a sa clé, un titre qui dit la raison, une phrase qui dit
-    de quoi il s'agit, et la page exacte où la traiter : une notification y mène directement."""
+    de quoi il s'agit, et la page exacte où la traiter : une notification y mène directement. held : avec ce à quoi tu
+    viens de répondre au coordinateur (« held »), pour ne pas te le signaler une seconde fois s'il te le laisse encore."""
     out, roots = [], project_roots()
+
+    def left_key(slug, name, why):  # une autre question du coordinateur sur le même enfant est une autre chose à te dire
+        return "%s/%s/relais/%08x" % (slug, name, zlib.crc32(why.encode("utf-8")) if isinstance(why, str) else 0)
 
     def add(key, title, body, url):
         out.append({"key": key, "title": title, "body": body, "url": url})
@@ -5371,18 +5759,19 @@ def waiting_items():
         return what + (_(": ") + detail[:90] if detail and len(detail) < 400 else "")
 
     for slug, coord in projects():
-        data, live = with_asks(slug, read_json(os.path.join(coord, "overview.json")) or {})
-        known = set()
+        seen = attention(slug, coord, roots.get(slug), read_json(os.path.join(coord, "overview.json")) or {})
+        data, live = seen["data"], seen["live"]
         for c in (data or {}).get("children") or []:
             sid = c.get("sessionId")
-            known.add(sid)
             name, group, pr = c.get("name") or "?", c.get("group"), c.get("pr") or {}
             title, page = _("“%s”") % (c.get("title") or name), "/p/%s/c/%s" % (slug, name)
             if group == "En cours" and c.get("stalledFor"):  # i18n-ok : identifiant (groupe d'overview.json)
                 add("%s/%s/fige" % (slug, name), _("%s: a child is no longer making progress") % slug,
                     _("%s has produced nothing for %s") % (title, ui.since(c["stalledFor"] * 60)), page)
+            if held and c.get("relayTold"):
+                out.append({"key": left_key(slug, name, c["relayTold"]), "held": True})
             if c.get("relayBack") and not c.get("ask"):
-                add("%s/%s/relais" % (slug, name), _("%s: the coordinator needs you") % slug,
+                add(left_key(slug, name, c.get("relayWhy")), _("%s: the coordinator needs you") % slug,
                     _("about %s: %s") % (title, c["relayWhy"]) if c.get("relayWhy") else
                     _("about %s (%s): left without follow-up after a reminder") % (title, _(ui.RELAY_WHY.get(c.get("relay"), N_("to check"))))  # i18n-ok : libellé de ui, traduit à l'usage
                     if c.get("relayFrom") == "rappel" else  # i18n-ok : identifiant (relayFrom)
@@ -5423,8 +5812,19 @@ def waiting_items():
                 add("%s/%s/arret" % (slug, name), _("%s: a child has stopped") % slug,
                     _("%s stopped before finishing") % title, page + "#raison")
         if slug in roots:
-            pending = [live[sid] for sid in live if sid not in known]
-            waits, asked = coordinator_waits(roots[slug], live, coord, data)
+            waits, asked = seen["coordinator"], seen["asked"]
+            pending = [live[seen["lead"]]] if asked else []
+            for sid, name in seen["others"]:
+                if name is None and time.time() - (live[sid][0].get("asked_at") or 0) < 60:
+                    _SESS_WANT.set()
+                    continue  # elle vient de naître : au prochain passage, la liste relue dira qui demande
+                if not name:
+                    pending.append(live[sid])
+                    continue
+                what = wanted(live[sid])  # un enfant que le suivi verra à son prochain passage : la même clé qu'alors
+                add("%s/%s/autorisation" % (slug, name), _("%s: permission to give") % slug,
+                    _("%s asks to %s") % (_("“%s”") % name, what) if what else _("%s is waiting for your permission") % (_("“%s”") % name),
+                    "/p/%s/c/%s#asks" % (slug, name))
             if waits == "failed":
                 add("%s/coordinateur/echec" % slug, _("%s: the coordinator stopped") % slug,  # i18n-ok : identifiant (clé de notification)
                     _("It stopped on an error: resume it from its thread."), "/p/%s/coordinateur#raison" % slug)
@@ -5493,6 +5893,8 @@ def child_reason(child, has_asks, slug=""):
         return {"text": _("Merging its PR was refused: %s") % str(child["mergeError"])[:300], "pr": link}
     if group == "En attente de toi" and child.get("state") == "failed":  # i18n-ok : identifiant (groupe d'overview.json)
         return {"text": _("It failed. Its last message says why: write to it, or resume its session."), **again}
+    if group == "Chez le coordinateur" and child.get("relayTold"):  # i18n-ok : identifiant (groupe d'overview.json)
+        return {"text": _("You answered the coordinator: it is taking care of it."), "kind": "relay"}
     if group == "Chez le coordinateur" and child.get("relayHeld"):  # i18n-ok : identifiant (groupe d'overview.json)
         return {"text": _("%s: handed to the coordinator. It chose to wait; if it needs you, it will tell you.")
                         % _(ui.RELAY_CAUSE.get(child.get("relay"), N_("To check"))), "kind": "relay"}  # i18n-ok : libellé de ui, traduit à l'usage (N_ dans ui)
@@ -5626,11 +6028,13 @@ def notify_worker():
         try:
             if not notify_state()["on"]:
                 continue
-            items = waiting_items()
+            items = waiting_items(held=True)
             if time.time() - (_SESS.get("lost") or 0) < 600:
                 continue  # sessions illisibles pour l'instant : ce qui attend semblerait parti, puis revenu, et serait redit
             seen = set(read_json(NOTIFIED) or [])
-            fresh = [i for i in items if i["key"] not in seen]
+            # Jusqu'à la 0.3.1, la clé « relais » ne portait pas la question : déjà dite sous cette forme, elle le reste.
+            seen |= {i["key"] for i in items if "/relais/" in i["key"] and i["key"].rsplit("/", 1)[0] in seen}
+            fresh = [i for i in items if i["key"] not in seen and not i.get("held")]
             sent = set()
             # Après un échec, on attend avant de réessayer : dix minutes si un iMessage est en jeu (macOS redemanderait
             # son accord à chaque fois), une minute et demie sinon.
@@ -5659,7 +6063,7 @@ def notify_worker():
 
 def view_data(slug, coord):
     """Les données du projet fournies aux scripts de sa vue personnalisée (window.SUIVI)."""
-    data = read_json(os.path.join(coord, "overview.json")) or {}
+    data = with_answers(slug, read_json(os.path.join(coord, "overview.json")) or {}, asks_of(slug))
     kids = []
     for c in data.get("children") or []:
         pr = c.get("pr") or {}
@@ -6245,27 +6649,19 @@ def start_coordinator(root, first):
     return True, _("Coordinator started.") + signed_out(out)
 
 
-def global_info():
-    """Ce que montre le bandeau présent sur toutes les pages."""
+def global_info(seen=None):
+    """Ce que montre le bandeau présent sur toutes les pages. seen : ce qui attend dans chaque projet (attention), quand la
+    page vient de le lire : elle et son bandeau disent alors la même chose."""
     acc = accounts()
     rows = acc.get("accounts") or []
     waiting = 0
     roots = project_roots()
     rows_p = []  # la colonne de gauche d'un grand écran : chaque projet, ses groupes d'enfants et ce qui y attend
     for slug, coord in projects():
-        data, live = with_asks(slug, read_json(os.path.join(coord, "overview.json")) or {})
-        kids = (data or {}).get("children") or []
-        here = sum(1 for c in kids if c.get("group") == "En attente de toi")  # i18n-ok : identifiant (groupe d'overview.json)
-        # Une demande du coordinateur, ou d'une session que le suivi n'a pas encore vue, t'attend aussi.
-        known = {c.get("sessionId") for c in kids}
-        asking = sum(1 for sid in live if sid not in known) if slug in roots else 0
-        waits, asked = coordinator_waits(roots[slug], live, coord, data, wait=False) if slug in roots else ("", False)
-        here += asking + (1 if waits and not asked else 0)
-        waiting += here
-        counts = {}
-        for c in kids:
-            counts[c.get("group")] = counts.get(c.get("group"), 0) + 1
-        rows_p.append({"slug": slug, "counts": counts, "waiting": here, "coordinator": waits})
+        here = (seen or {}).get(slug) or attention(slug, coord, roots.get(slug),
+                                                   read_json(os.path.join(coord, "overview.json")) or {}, wait=False)
+        waiting += here["waiting"]
+        rows_p.append({k: here[k] for k in ("counts", "waiting", "coordinator", "who")} | {"slug": slug})
     active = next((a for a in rows if a.get("active")), None)
     if active and active.get("status") == "relogin_required":
         waiting += 1  # un compte actif à reconnecter t'attend autant qu'un enfant
@@ -6667,7 +7063,7 @@ def chat_view(slug, root, coord, who, show_all=False):
         title, subtitle, chips = _("Coordinator"), "", []
     else:
         s = find_session(root, who)
-        data = with_relay(slug, read_json(os.path.join(coord, "overview.json")) or {}) or {}
+        data = with_asks(slug, read_json(os.path.join(coord, "overview.json")) or {})[0] or {}
         child = next((c for c in (data.get("children") or []) if c.get("name") == who), {})
         if child.get("group") == "En pause":  # sa relance demandée et la pause du projet, lues sans attendre le suivi  # i18n-ok : identifiant (groupe d'overview.json)
             child = dict(child, resuming=resume_asked(coord, who), held=os.path.exists(os.path.join(coord, "PAUSED")))
@@ -7045,18 +7441,18 @@ def start_upgrade():
 
 def index_page(can_act=False, query=""):
     roots = project_roots()
-    rows = []
+    rows, seen = [], {}
     for slug, coord in projects():
         data, age = overview_of(coord)
-        data, live = with_asks(slug, data)
-        data = with_live(slug, coord, data)
+        seen[slug] = attention(slug, coord, roots.get(slug), data)
+        data = with_live(slug, coord, seen[slug]["data"])
         active = last_activity(roots.get(slug), data)
         rows.append({"slug": slug, "data": data, "age": age, "quiet": (time.time() - active) if active else None,
-                     "coordinator": coordinator_waits(roots[slug], live, coord, data)[0] if slug in roots else "",
+                     "coordinator": seen[slug]["coordinator"], "others": [name for _sid, name in seen[slug]["others"]],
                      "mode": project_mode(roots[slug]) if slug in roots else ""})
     # Le projet qui a bougé le plus récemment d'abord ; ceux dont on ne connaît aucune activité à la fin, par nom.
     rows.sort(key=lambda r: (r["quiet"] is None, r["quiet"] or 0, r["slug"].lower()))
-    return ui.index(accounts(), rows, can_act, banners(), global_info(), token=TOKEN if can_act else "",
+    return ui.index(accounts(), rows, can_act, banners(), global_info(seen), token=TOKEN if can_act else "",
                     notify=notify_state() if can_act else None, query=query, stats_line=stats_summary(rows),
                     launch=launch_summary(rows), auto=autoswitch_info(), helie=helie_info())
 
@@ -7210,7 +7606,8 @@ def project_page(slug, coord, can_act=False, view=None):
             broke = not waits and broke_down(s, coord)
             coordinator = {"last": _("It is waiting for your permission.") if waits else
                            _("It stopped on an error: resume it from its thread.") if broke else said, "activeAt": when,
-                           "activity": "blocked" if waits or broke else activity_of(s)}
+                           "activity": "blocked" if waits or broke else
+                           "busy" if activity_of(s) == "blocked" and not wants_permission(s) and replied(coord, s) else activity_of(s)}
     settings = project_settings(root, coord) if root else None
     extra = None
     if root and can_act:
@@ -8006,7 +8403,7 @@ class Handler(BaseHTTPRequestHandler):
                 act = activity_of(coordinator_session(root, force=True))
                 if act == "terminal":
                     return self.refuse(STATUS_TEXT["terminal"])
-                ok, why = start_coordinator(root, text) if act == "none" else say(root, coord, "coordinateur", text)
+                ok, why = start_with(root, coord, text) if act == "none" else say(root, coord, "coordinateur", text)
                 if not ok:
                     return self.refuse(why)
                 CONSOLIDATE_ASKED[slug] = time.time()
@@ -8188,7 +8585,7 @@ class Handler(BaseHTTPRequestHandler):
                         act = activity_of(coordinator_session(root, force=True))
                         if act == "terminal":
                             return self.refuse(STATUS_TEXT["terminal"])
-                        ok, why = start_coordinator(root, text) if act == "none" else say(root, coord, "coordinateur", text)
+                        ok, why = start_with(root, coord, text) if act == "none" else say(root, coord, "coordinateur", text)
                         if not ok:
                             return self.refuse(why)
                         FORM_ASKED[(slug, os.path.basename(full) if one_file else "*")] = time.time()
@@ -8205,7 +8602,7 @@ class Handler(BaseHTTPRequestHandler):
                             return self.refuse(STATUS_TEXT["terminal"])
                         if act == "none":
                             # Pas de coordinateur : on le démarre, avec la demande pour première consigne.
-                            ok, why = start_coordinator(root, text)
+                            ok, why = start_with(root, coord, text)
                             done = _("Coordinator started with your request. Its answer arrives in its thread.")
                         else:
                             ok, why = say(root, coord, "coordinateur", text)
@@ -8418,6 +8815,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, index_page(self.may_act() and self.host_ok(), " ".join(asked.split())[:80]))
         if path == "/healthz":
             return self.reply(200, "ok\n", "text/plain; charset=utf-8")
+        if path == "/attente":  # ce qui t'attend, relu par chaque page ouverte : rien de plus que ce qu'elle montre déjà ; i18n-ok : adresse
+            return self.reply(200, json.dumps(ui.waiting_marks(global_info()), ensure_ascii=False), "application/json; charset=utf-8")
         if path == "/statistiques":  # en lecture seule, comme la page d'un projet : seul le coût du coordinateur est réservé
             saved = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("seuil") or [""])[0]
             return self.reply(200, stats_global_page(self.may_act() and self.host_ok(), stats_period(self.path),
