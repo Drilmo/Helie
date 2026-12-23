@@ -1323,7 +1323,7 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
   });
   // Vue des enfants : changer une liste applique le choix tout de suite.
   document.querySelectorAll('form.vue-enfants select').forEach(function(sel){
-    sel.addEventListener('change',function(){sel.form.submit()});
+    sel.addEventListener('change',function(){gone=Date.now()+150000; sel.form.submit()});
   });
   // L'onglet courant est amené au milieu de la rangée d'onglets, sans faire défiler la page.
   var tab=document.querySelector('.onglets a[aria-current]');
@@ -1402,9 +1402,10 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
     if(ev.defaultPrevented)return;
     var b=ev.submitter||ev.target.querySelector('button[type=submit],button:not([type])');
     if(b&&b.tagName==='BUTTON'){b.classList.add('occupe'); setTimeout(function(){b.disabled=true},0)}
+    gone=Date.now()+150000;  // sa réponse peut prendre trois minutes : la page ne se recharge pas à sa place
   });
   // Retour arrière : le navigateur peut rendre la page telle qu'on l'a quittée, attente comprise.
-  window.addEventListener('pageshow',function(ev){if(ev.persisted)settle()});
+  window.addEventListener('pageshow',function(ev){if(ev.persisted){gone=0; settle()}});
   // Une notification touchée pendant que l'app est ouverte : son programme nous dit quelle page afficher.
   if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(ev){
     if(!ev.data||typeof ev.data.go!=='string'||ev.data.go.charAt(0)!=='/')return;
@@ -1526,26 +1527,40 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
   }
   // Les pages qui se tiennent à jour se rechargent d'elles-mêmes, mais pas pendant qu'on écrit, ni pendant un
   // chargement, ni en arrière-plan : au retour sur l'app, elles se rechargent aussitôt si elles ont vieilli.
-  var every=parseInt(document.body.getAttribute('data-recharge')||'0',10), loaded=Date.now();
-  // Un compte de l'accueil déplié pour agir ne se replie pas sous tes doigts : la page attend deux minutes.
+  // gone : quand la page est partie se recharger, ou un formulaire partir. Une page lente n'est pas redemandée avant
+  // trente secondes : chaque demande annulerait la précédente, et aucune n'arriverait.
+  var every=parseInt(document.body.getAttribute('data-recharge')||'0',10), loaded=Date.now(), gone=0, answers=true;
+  // Ce que tu viens de déplier (un compte, les chiffres d'un graphique) ne se replie pas sous tes doigts : la page
+  // attend deux minutes. Les groupes à data-k se souviennent d'eux-mêmes.
   var deplie=0;
-  document.addEventListener('toggle',function(ev){if(ev.target.open&&ev.target.matches&&ev.target.matches('details.compte'))deplie=Date.now()},true);  // i18n-ok : sélecteur CSS
+  document.addEventListener('toggle',function(ev){
+    var x=ev.target;
+    if(x.open&&x.matches&&x.matches('details:not([data-k])')&&Date.now()-loaded>400){x.parToi=true; deplie=Date.now()}
+  },true);
+  function occupied(){
+    var a=document.activeElement, mineToo=[q,cq];  // la recherche de l'accueil est dans son adresse : elle survit
+    if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return true;
+    if(Date.now()-deplie<120000&&[].some.call(document.querySelectorAll('details[open]'),function(x){return x.parToi}))return true;
+    return [].some.call(document.querySelectorAll('input,textarea'),function(x){
+      return !/^(hidden|checkbox|radio|file|submit|button|range)$/.test(x.type)&&x.value!==x.defaultValue&&!(q&&mineToo.indexOf(x)>=0);
+    });
+  }
+  function fresh(){
+    if(document.hidden||!answers||document.body.classList.contains('charge')||Date.now()-gone<30000||occupied())return;
+    gone=Date.now(); location.reload();
+  }
   if(every>0){
-    var fresh=function(){
-      var a=document.activeElement;
-      if(document.hidden||document.body.classList.contains('charge')||(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))return;
-      if(document.querySelector('details.compte[open]')&&Date.now()-deplie<120000)return;  // i18n-ok : sélecteur CSS
-      location.reload();
-    };
     setInterval(fresh,every*1000);
-    document.addEventListener('visibilitychange',function(){if(!document.hidden&&Date.now()-loaded>every*1000)fresh()});
+    document.addEventListener('visibilitychange',function(){if(!document.hidden&&!remark&&Date.now()-loaded>every*1000)fresh()});
   }
   // Ce qui t'attend (la barre du haut, la colonne de gauche) se relit tant que la page est à l'écran, toutes les cinq
   // secondes et dès qu'on y revient : ce à quoi tu viens de répondre n'attend pas que tu changes de page pour partir.
-  // Une page qui se tient à jour se recharge dès que ce qui attend chez elle a changé.
+  // Une page qui se tient à jour se recharge dès que ce qui attend chez elle a changé, ou qu'elle a vieilli ; jamais
+  // quand le front ne répond plus (answers) : elle laisserait la place à la page d'erreur du navigateur.
   var marks=[].slice.call(document.querySelectorAll('.cote-lien[data-etat]')), marking=false, remark=null;
   if(marks.length&&window.fetch){
-    var home=marks.filter(function(a){return a.getAttribute('data-ici')==='/'})[0], mine=home;
+    var home=marks.filter(function(a){return a.getAttribute('data-ici')==='/'})[0];
+    var mine=location.pathname==='/'?home:null, title=mine&&document.querySelector('.accueil-tete h1');
     marks.forEach(function(a){if(a!==home&&location.pathname.indexOf(a.getAttribute('data-ici'))===0)mine=a});
     var drawn=mine&&mine.getAttribute('data-etat');
     remark=function(){
@@ -1555,6 +1570,7 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
       var ask=fetch('/attente',{cache:'no-store',signal:ctl?ctl.signal:undefined});  // i18n-ok : adresse
       ask.then(function(r){return r.ok?r.json():null}).then(function(d){
         if(!d||!d.liens)return;
+        answers=true;
         marks.forEach(function(a){
           var x=d.liens[a.getAttribute('data-ici')], n=a.querySelector('.cote-nombre'), i=a.querySelector('.ic');
           if(!x||x.etat===a.getAttribute('data-etat'))return;
@@ -1565,8 +1581,9 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
         });
         var top=document.querySelector('.barre-dedans'), was=top&&top.querySelector('.barre-attente');
         if(top&&(was?was.outerHTML:'')!==d.barre){if(was)was.parentNode.removeChild(was); top.insertAdjacentHTML('beforeend',d.barre)}
-        if(every>0&&mine&&mine.getAttribute('data-etat')!==drawn)fresh();
-      }).catch(function(){}).then(function(){clearTimeout(guard); marking=false});
+        if(title){var said=document.createElement('h1'); said.innerHTML=d.titre; if(said.textContent!==title.textContent)title.innerHTML=d.titre}
+        if(every>0&&((mine&&mine.getAttribute('data-etat')!==drawn)||Date.now()-loaded>Math.max(every,30)*1000))fresh();
+      }).catch(function(){answers=false}).then(function(){clearTimeout(guard); marking=false});
     };
     setInterval(remark,5000);
     document.addEventListener('visibilitychange',function(){if(!document.hidden)remark()});
@@ -2617,8 +2634,10 @@ def side_marks(glob):
 
 
 def waiting_marks(glob):
-    """Ce qu'une page déjà ouverte relit pour rester à jour : la barre du haut et les liens de la colonne de gauche."""
+    """Ce qu'une page déjà ouverte relit pour rester à jour : la barre du haut, les liens de la colonne de gauche et, sur
+    l'accueil, le titre, pour qu'il ne dise jamais autre chose qu'eux."""
     return {"barre": waiting_link(glob.get("waiting", 0)),
+            "titre": home_title(glob.get("projects") or [], (glob.get("account") or {}).get("status") == "relogin_required"),
             "liens": {href: {"signe": s, "nombre": n, "etat": state} for href, (s, n, state) in side_marks(glob).items()}}
 
 
@@ -3141,6 +3160,21 @@ def headline(counts, coordinators=0, broken=0, more=0):
     return _("Nothing is waiting for you.")
 
 
+def home_title(rows, expired):
+    """Le titre de l'accueil, en HTML. rows : [{counts, coordinator, others}], un par projet ; expired : le compte actif
+    est à reconnecter."""
+    total = {}
+    for r in rows:
+        for group, n in (r.get("counts") or {}).items():
+            total[group] = total.get(group, 0) + n
+    stuck = [r["coordinator"] for r in rows if r.get("coordinator")]
+    others = sum(len(r.get("others") or ()) for r in rows)  # des sessions que le suivi n'a pas encore vues
+    said = headline(total, len(stuck), stuck.count("failed"), others + bool(expired))
+    if expired and stuck.count("failed") == len(stuck) and not others and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
+        said = _("The active account must be signed in again.")
+    return re.sub(r"(\d) ", "\\1&nbsp;", e(said))  # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule
+
+
 def counts_sentence(counts):
     """Le décompte d'un projet, ce qui t'attend en tête et en couleur."""
     words = {  # clés : groupes d'overview.json ; valeurs : le mot au singulier, au pluriel (traduits à l'usage)
@@ -3386,22 +3420,19 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
     Trois blocs, chacun dans un panneau : ce qui t'attend (en tête, bordé d'ambre), les projets, les comptes."""
     now = now or time.time()
     expired = next((a for a in (acc.get("accounts") or []) if a.get("active") and a.get("status") == "relogin_required"), None)
-    total, waiting = {}, []
+    waiting, rows = [], []
     # Un coordinateur arrêté, sur une question ou une erreur, arrête tout son projet : il passe avant les enfants.
     stuck = [(p["slug"], p["coordinator"]) for p in projects if p.get("coordinator")]
     for p in projects:
+        counts = {}
         for c in ((p.get("data") or {}).get("children") or []):
-            total[c.get("group")] = total.get(c.get("group"), 0) + 1
+            counts[c.get("group")] = counts.get(c.get("group"), 0) + 1
             if c.get("group") == "En attente de toi":  # i18n-ok : groupe d'overview.json
                 waiting.append((p["slug"], c))
-    # Une session qui demande une autorisation alors que le suivi ne l'a pas encore vue.
-    others = [(p["slug"], name) for p in projects for name in p.get("others") or ()]
-    said = headline(total, len(stuck), sum(1 for _slug, waits in stuck if waits == "failed"), len(others) + bool(expired))
-    if expired and all(waits == "failed" for _slug, waits in stuck) and not others and not total.get("En attente de toi"):  # i18n-ok : groupe d'overview.json
-        said = _("The active account must be signed in again.")
-    # « 4 enfants » ne se coupe pas : le titre passe à la ligne après la virgule.
+        rows.append(dict(p, counts=counts))
+    others = [(p["slug"], name) for p in projects for name in p.get("others") or ()]  # leurs demandes attendent aussi
     out = ['<div class="etat-du-moment accueil-tete"><h1>%s</h1><p>%s</p></div>'
-           % (re.sub(r"(\d) ", "\\1&nbsp;", e(said)), i18n.upper_first(glue(day_time(now, comma=True))))]
+           % (home_title(rows, expired), i18n.upper_first(glue(day_time(now, comma=True))))]
     # Sur un grand écran, deux colonnes : ce qui attend et les projets, puis les comptes et les notifications. Sur un
     # téléphone, les deux enveloppes (.col) s'effacent (display:contents) : une seule colonne, dans le même ordre.
     out.append('<div class="col col-a">')
@@ -3421,7 +3452,7 @@ def index(acc, projects, can_act, banners, glob, now=None, token="", notify=None
         first.append('<li><a class="ligne va" href="/p/%s/%s">%s<span class="ligne-titre fort">%s</span>%s'
                      '<span class="ligne-statut">%s, %s</span></a></li>'
                      % (e(slug), ("c/%s" % e(name) if name else "coordinateur") if can_act else "", sign("wait"),  # i18n-ok : adresse, nom de dessin
-                        e(name) or _("New session"), ic("droite", "va-signe"), e(slug), _("waiting for a permission")))
+                        e(name or "") or _("New session"), ic("droite", "va-signe"), e(slug), _("waiting for a permission")))
     shown = waiting[:max(4 - len(stuck) - len(others), 0)]
     for slug, c in shown:  # ce qui t'attend s'ouvre d'ici, en un toucher
         active = parse_time(c.get("activeAt")) or (c.get("startedAt") / 1000.0 if c.get("startedAt") else None)

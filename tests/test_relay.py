@@ -89,8 +89,9 @@ class Base(unittest.TestCase):
             json.dump(data, f)
         return data
 
-    def toi(self, text, at):
-        path = os.path.join(self.coord, "children", "t4-a7", "TOI")
+    def toi(self, text, at, child="t4-a7"):
+        path = os.path.join(self.coord, "children", child, "TOI")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         os.utime(path, (at, at))
@@ -488,7 +489,7 @@ class TestRelais(Base):
         self.assertIn("Fusion refusée", F.ui.waiting_word(c))
         self.assertIn("même après un rappel", F.child_reason(c, False, SLUG)["text"])
         with mock.patch.object(F.time, "time", return_value=DUE + 400):
-            items = [i for i in F.waiting_items() if i["key"] == "p/t4-a7/relais"]
+            items = [i for i in F.waiting_items() if i["key"] == "p/t4-a7/relais/00000000"]
         self.assertEqual(len(items), 1)
         self.assertIn("merge_refused".replace("merge_refused", "fusion refusée"), items[0]["body"])
         self.assertIn("resté sans suite après un rappel", items[0]["body"])

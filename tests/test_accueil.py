@@ -83,7 +83,7 @@ class Structure(unittest.TestCase):
         self.assertIn("1&nbsp;enfant attend ta réponse.", h)
 
     def test_reload_waits_for_an_open_account(self):
-        self.assertIn("details.compte[open]", ui.SCRIPT)
+        self.assertIn("details:not([data-k])", ui.SCRIPT)
         self.assertIn("deplie<120000", ui.SCRIPT)
 
 
