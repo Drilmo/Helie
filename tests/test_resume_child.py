@@ -132,6 +132,19 @@ class Project(unittest.TestCase):
         with open(os.path.join(self.bin, "calls.log"), encoding="utf-8") as f:
             return f.read().replace(F.TASK_TEXT, "<message>").splitlines(), r
 
+    def test_a_pass_that_cannot_read_the_sessions_keeps_the_time_of_the_last_good_one(self):
+        self.children(base=("blocked", "idle"))
+        path = os.path.join(self.coord, "overview.json")
+        self.one_pass()
+        first = F.read_json(path)
+        self.assertTrue(first["sessions_available"])
+        self.assertLessEqual(abs(first["sessions_at"] - os.path.getmtime(path)), 60)
+        self.put("bin/sessions.json", "")  # claude ne répond plus
+        for _turn in range(2):
+            self.assertEqual(self.one_pass()["base"]["state"], "blocked")
+            later = F.read_json(path)
+            self.assertEqual((later["sessions_available"], later["sessions_at"]), (False, first["sessions_at"]))
+
     def test_all_puts_the_stopped_children_back_to_work(self):
         self.children(a=("stopped", None), b=("failed", None), c=("failed", "idle"), d=("stopped", None, "DONE"),
                       e=("stopped", None, "PAUSED"), f=("stopped", None, "STOPPED"), g=("stopped", None, "WAIT"),

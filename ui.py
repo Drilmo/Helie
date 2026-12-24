@@ -1406,6 +1406,8 @@ function tx(s){var T=window.HELIE_T;return (T&&T[s])||s}
     // arrêté), la page reprend son cours, et ce qui était écrit dans ce formulaire est parti avec lui.
     ev.target.parti=true; gone=Date.now()+150000; setTimeout(settle,180000);
   });
+  // Tu y écris de nouveau (envoi arrêté) : ce texte-là n'est pas parti, la page ne doit pas l'emporter.
+  document.addEventListener('input',function(ev){var f=ev.target&&ev.target.form; if(f&&f.parti)f.parti=false});
   // Retour arrière : le navigateur peut rendre la page telle qu'on l'a quittée, attente comprise.
   window.addEventListener('pageshow',function(ev){if(ev.persisted){gone=0; settle()}});
   // Une notification touchée pendant que l'app est ouverte : son programme nous dit quelle page afficher.
