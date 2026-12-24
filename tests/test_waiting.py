@@ -62,7 +62,8 @@ class Waiting(R.Base):
     def sent(self, who="t4-a7", state="sent", ago=5, text="oui"):
         with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:
             json.dump({who: [{"id": "a" * 12, "text": text, "typed": text, "files": [], "state": state,
-                              "at": time.time() - ago, "sent_at": time.time() - ago, "why": "", "alone": "t4-a7"}]}, f)
+                              "at": time.time() - ago, "sent_at": time.time() - ago, "why": "",
+                              "alone": ["t4-a7", time.time() - ago]}]}, f)
 
     def group(self):
         return F.with_asks(SLUG, F.read_json(os.path.join(self.coord, "overview.json")))[0]["children"][0]["group"]
@@ -401,7 +402,7 @@ class TestLaisseParLeCoordinateur(Waiting):
 
     def note(self, text, ago, auto, alone="t4-a7"):
         with mock.patch.object(F.time, "time", return_value=self.now - ago):
-            F.sent_note(self.coord, "coordinateur", text, auto, alone)
+            F.sent_note(self.coord, "coordinateur", text, auto, alone and [alone, self.now - ago])
 
     def test_un_message_automatique_n_est_pas_ta_reponse(self):
         self.note("Tâche planifiée (chaque jour) : fais le point", 601, True)
@@ -477,10 +478,14 @@ class TestLaisseParLeCoordinateur(Waiting):
 
     def scene(self, *left, **others):
         """left : les enfants qu'il t'a laissés ; others : nom=ce qui change, pour les autres (« _ » vaut « - »)."""
-        now = self.now
+        self.handed = left
         kids = dict({n: {} for n in left}, **{n.replace("_", "-"): kw for n, kw in others.items()})
         self.overview(*[R.kid(n, **dict({"title": "Titre de " + n, "state": "blocked", "mergeError": None, "sessionId": n}, **kw))
                         for n, kw in kids.items()])
+        self.hand_over()
+
+    def hand_over(self):
+        now, left = self.now, self.handed
         self.log([R.row(now - 900, "blocked", n, detail="?") for n in left], batches=[self.batch(0, len(left), now - 890, now - 800)])
         for n in left:
             self.toi("?", now - 810, n)
@@ -559,25 +564,105 @@ class TestLaisseParLeCoordinateur(Waiting):
 
     def test_le_seul_qui_t_attendait(self):
         ask = {"ask": 1, "waitingFor": "permission"}
-        for left, others, alone in ((("base",), {}, "base"), (("base", "domaine"), {}, ""), (("base",), {"front": BUSY}, "base"), ((), {"front": BUSY}, ""),
-                                    (("base",), {"front": {}}, ""),  # bloqué aussi, sans t'avoir été laissé
+        who = lambda: (F.only_waiting(self.coord) or [None])[0]
+        for left, others, alone in ((("base",), {}, "base"), (("base", "domaine"), {}, None), (("base",), {"front": BUSY}, "base"), ((), {"front": BUSY}, None),
+                                    (("base",), {"front": {}}, None),  # bloqué aussi, sans t'avoir été laissé
                                     (("base",), {"front": ask}, "base"),  # une autorisation se donne dans sa fenêtre
                                     (("base",), {"front": {"waitingFor": "permission prompt"}}, "base")):
             self.live = asks(*[n for n, kw in others.items() if kw.get("ask")])
             self.scene(*left, **others)
-            self.assertEqual(F.only_waiting(self.coord), alone, (left, others))
+            self.assertEqual(who(), alone, (left, others))
         self.live = {}
         self.scene("base")
         with mock.patch.object(F, "coordinator_waits", lambda *a, **k: ("answer", False)):  # sa propre question : ta réponse peut être pour lui
-            self.assertEqual(F.only_waiting(self.coord), "")
+            self.assertIsNone(who())
             self.writes("oui")
         self.assertEqual(self.left(), ["base"])
+        with mock.patch.object(F, "coordinator_waits", lambda *a, **k: ("failed", False)):  # arrêté sur une erreur : ce n'est pas une question
+            self.assertEqual(who(), "base")
         for broken in ("", "[]", '{"children": 3}', '{"children": [3]}'):  # rien de tout cela n'empêche un envoi
             with open(os.path.join(self.coord, "overview.json"), "w", encoding="utf-8") as f:
                 f.write(broken)
-            self.assertEqual(F.only_waiting(self.coord), "", broken)
+            self.assertIsNone(who(), broken)
             self.writes("encore")
-        self.assertEqual(F.only_waiting(self.coord + "x"), "")
+        self.assertIsNone(F.only_waiting(self.coord + "x"))
+
+    def later(self, seconds):
+        """Le temps passe : tout ce qui est noté, et les conversations, vieillissent d'autant."""
+        self.now -= seconds
+        for path in (F.outbox_path(self.coord), F.sent_path(self.coord)):
+            data = F.read_json(path)
+            for r in [r for rows in (data or {}).values() for r in rows]:
+                r["at"] -= seconds
+                if r.get("alone"):
+                    r["alone"][1] -= seconds
+            if data:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+        self.reader.ends = [t - seconds for t in self.reader.ends]
+        self.reader.asked = [t - seconds for t in self.reader.asked]
+        self.reader.items = [dict(it, at=it["at"] - seconds) for it in self.reader.items]
+        self.hand_over()
+
+    def answers(self):
+        """Il finit son tour, et ne relance personne."""
+        self.reader.ends = self.reader.ends + [time.time()]
+        self.lead = dict(COORD)
+
+    def test_un_echange_a_plusieurs_messages(self):
+        """Après ton premier message plus rien n'est affiché ; la suite de l'échange porte sur le même enfant."""
+        self.scene("base")
+        self.writes("quelle différence entre les deux ?")
+        self.arrives()
+        self.later(20)
+        self.answers()
+        self.later(100)
+        self.writes("Postgres")
+        self.arrives()
+        self.later(F.RELAY_GRACE)  # il travaille sur ta vraie réponse, le premier tour est fini depuis longtemps
+        self.assertEqual(self.left(), [])
+        self.answers()
+        self.later(F.RELAY_GRACE + 20)
+        self.assertEqual(self.left(), ["base"])  # il n'en a rien fait
+        self.forget()
+        self.writes("fais le point")
+        for _turn in range(5):  # on parle longtemps d'autre chose : il ne reste pas caché tant que dure la conversation
+            self.arrives()
+            self.later(20)
+            self.answers()
+            self.later(170)
+            self.writes("et ensuite ?")
+        self.assertEqual(F.only_waiting(self.coord), None)
+        self.arrives()
+        self.later(30)
+        self.assertEqual(self.left(), ["base"])
+
+    def test_le_meme_mot_deux_fois(self):
+        self.scene("base")
+        self.writes("oui")
+        self.scene("base", "domaine")
+        self.assertEqual(self.left(), ["domaine"])
+        self.writes("oui")  # remis d'un bloc avec le premier : chacun vaut pour le sien
+        self.arrives()
+        self.assertEqual(self.left(), [])
+        self.reader.items = [{"role": "me", "text": "oui\n\noui", "at": self.reader.asked[-1]}]
+        self.reader.asked = self.reader.asked[-1:]
+        self.assertEqual(self.left(), [])
+
+    def test_reessayer(self):
+        """Il repart maintenant : il vaut pour qui t'attend maintenant."""
+        self.scene("base")
+        self.writes("Postgres")
+        box = F.outbox(self.coord)
+        box["coordinateur"][0].update(state="failed", why="panne")
+        F.outbox_save(self.coord, box)
+        self.assertEqual(self.left(), ["base"])
+        send_id = box["coordinateur"][0]["id"]
+        self.scene("base", "domaine")
+        self.assertTrue(F.cancel_message(SLUG, self.root, self.coord, "coordinateur", send_id, "reessayer")[0])
+        self.assertEqual(self.left(), ["base", "domaine"])
+        self.arrives()
+        self.assertEqual(self.left(), ["base", "domaine"])
 
     def test_un_message_a_propos_d_un_autre_enfant(self):
         done = {"state": "done", "group": "Résolu", "resolved": True}
