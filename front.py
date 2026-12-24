@@ -1067,7 +1067,6 @@ class ThreadReader(TailReader):
         self.asked = []  # l'heure de chaque message que tu lui as écrit
         self.ends = []  # l'heure de la fin de chacun de ses tours
         self.taken = 0  # l'heure du dernier message qui l'a mise au travail (une commande « / » de Claude Code n'en est pas un)
-        self.heard = []  # l'heure de chaque message que toi ou une autre session lui avez écrit, sans ces commandes
         # Ce qu'elle fait : les outils lancés dont le résultat n'est pas encore revenu (identifiant -> libellé), et
         # l'heure du dernier message reçu, qui ouvre son tour ; ended : l'heure où son tour s'est terminé (elle a
         # répondu, et n'a plus rien en route dans la conversation), 0 tant qu'il dure.
@@ -1172,8 +1171,6 @@ class ThreadReader(TailReader):
                 self.asked.append(stamp_seconds(o.get("timestamp")))
             if text is not None and got[0] != "out" and not local:
                 self.taken = stamp_seconds(o.get("timestamp")) or self.taken
-                if got[0] in ("me", "peer"):
-                    self.heard.append(stamp_seconds(o.get("timestamp")))
             self.turn_at, self.running = stamp_seconds(o.get("timestamp")) or self.turn_at, {}
 
 
@@ -1985,20 +1982,20 @@ def sent_path(coord):
 
 
 def sent_log(coord, who):
-    """Les derniers messages partis du front vers ce destinataire : [{text, at (l'heure où il a été écrit), auto}]."""
+    """Les derniers messages partis du front vers ce destinataire : [{text, at (l'heure où il a été écrit), auto, alone}]."""
     data = read_json(sent_path(coord))
     rows = data.get(who) if isinstance(data, dict) else None
     return [r for r in rows if isinstance(r, dict) and r.get("text")] if isinstance(rows, list) else []
 
 
-def sent_note(coord, who, text, auto):
+def sent_note(coord, who, text, auto, alone=""):
     """Retient un message qui part. auto : le front l'écrit lui-même (une tâche planifiée, une consigne) ; ce n'est pas
-    une réponse de toi, alors que la conversation le montre comme un message de toi."""
+    une réponse de toi, alors que la conversation le montre comme un message de toi. alone : voir only_waiting."""
     text = flat(text)
     with _BOX_LOCK:
         data = read_json(sent_path(coord))
         data = data if isinstance(data, dict) else {}
-        row = {"text": text[:200], "size": len(text), "at": time.time(), "auto": bool(auto)}
+        row = {"text": text[:200], "size": len(text), "at": time.time(), "auto": bool(auto), "alone": alone}
         data[who] = (sent_log(coord, who) + [row])[-SENT_KEEP:]
         try:
             with open(sent_path(coord) + ".tmp", "w", encoding="utf-8") as f:
@@ -2042,13 +2039,14 @@ def box_add(coord, who, text, typed=None, files=(), send_id="", auto=False):
     """Met un message dans la file de son destinataire et réveille la remise. Renvoie son identifiant : celui que la
     page a choisi, pour qu'un envoi répété après une coupure du réseau ne parte pas deux fois. auto : voir sent_note."""
     send_id = send_id if SEND_ID.match(send_id or "") else secrets.token_hex(6)
+    alone = only_waiting(coord) if who == "coordinateur" and not auto and not command_word(text) else ""
 
     def change(rows):
         if send_id in _BOX_DONE or any(r["id"] == send_id for r in rows):
             return  # déjà pris
         rows.append({"id": send_id, "text": text, "typed": text if typed is None else typed, "files": list(files),
-                     "at": time.time(), "state": "queued", "auto": bool(auto)})
-        sent_note(coord, who, text, auto)
+                     "at": time.time(), "state": "queued", "auto": bool(auto), "alone": alone})
+        sent_note(coord, who, text, auto, alone)
     box_edit(coord, who, change)
     _BOX_WAKE.set()
     return send_id
@@ -2731,12 +2729,11 @@ def with_answers(slug, data, live):
     passed = max(event_epoch({"t": data.get("updated")}), written - 600) if data.get("updated") else written
     held, seen, kids, root = mtime("PAUSED"), None, [], project_roots().get(slug)
     # Une passe qui n'a pas pu lire les sessions répète ce que disait la dernière qui l'a pu : c'est l'heure de celle-là
-    # qui compte. Écrite par un suivi plus ancien, elle ne la donne pas : aucune liste ne la corrige alors.
+    # qui compte. Écrite par un suivi plus ancien, elle ne la donne pas : seule une liste plus récente qu'elle la corrige.
     blind, read = data.get("sessions_available") is False, written
-    if blind:
-        read = data.get("sessions_at")
-        read = read if isinstance(read, (int, float)) and not isinstance(read, bool) else 0
-        passed = min(passed, read or passed)
+    last = data.get("sessions_at") if blind else None
+    if isinstance(last, (int, float)) and 0 < last < written:
+        read, passed = last, min(passed, last)
     hard = bool(held) and not read_text(os.path.join(coord, "PAUSED")).startswith("soft")
     for c in data["children"]:
         name = str(c.get("name") or "") if isinstance(c, dict) else ""
@@ -5310,16 +5307,18 @@ SERVICE_TEXTS = ("Your session has been relaunched in a copy", "Ta session a ét
 
 
 def told_coordinator(coord, root, since):
-    """Ce que tu as écrit au coordinateur après l'instant since, et dont il s'occupe : [(quand, texte)]. Un message y est
-    tant qu'il part, tant que le tour qu'il a ouvert dure (TOLD_MAX au plus), et RELAY_GRACE après, le temps qu'un enfant
-    relancé soit vu au travail. Une commande « / », un message automatique du front ou de ses scripts n'en sont pas ; un
-    message écrit avant since et remis après non plus. Tapé dans un terminal, il compte."""
+    """Ce que tu as écrit au coordinateur après l'instant since, et dont il s'occupe : [(quand, texte, le seul enfant qui
+    t'attendait alors, ou "")]. Un message y est tant qu'il part, tant que le tour qu'il a ouvert dure (TOLD_MAX au plus),
+    et RELAY_GRACE après, le temps qu'un enfant relancé soit vu au travail. Une commande « / », un message automatique du
+    front ou de ses scripts n'en sont pas ; un message écrit avant since et remis après non plus. Tapé dans un terminal, il
+    compte, sans qu'on sache qui t'attendait."""
+    alone = lambda r: str(r.get("alone") or "")
     now, out = time.time(), []
     for r in outbox(coord).get("coordinateur") or []:
         if ((r.get("at") or 0) >= since and not r.get("auto") and not command_word(r["text"])
                 and (r["state"] in ("queued", "delivering", "sending")
                      or (r["state"] == "sent" and now - (r.get("sent_at") or 0) < BOX_NEXT))):
-            out.append((r["at"], own_words(r["text"])))
+            out.append((r["at"], own_words(r["text"]), alone(r)))
     s = coordinator_session(root, wait=False)
     reader = thread_reader(conversation_path((s or {}).get("sessionId")))[0]
     if not reader:
@@ -5338,8 +5337,8 @@ def told_coordinator(coord, root, since):
         parts = sent_parts([r for r in sent if not any((r.get("at") or 0) - 5 <= t < at and r["text"] in said for t, said in mine)], text, at)
         if parts is None and sent_parts([r for r in sent if r.get("auto")], text, at):
             continue  # une tâche planifiée partie deux fois de suite : la seconde n'est pas de toi non plus
-        out += ([(at, own_words(text))] if parts is None else
-                [(r["at"], own_words(part)) for r, part in parts if not r.get("auto") and (r.get("at") or 0) >= since])
+        out += ([(at, own_words(text), "")] if parts is None else
+                [(r["at"], own_words(part), alone(r)) for r, part in parts if not r.get("auto") and (r.get("at") or 0) >= since])
     return out
 
 
@@ -5350,23 +5349,27 @@ def own_words(text):
 
 def cited(text, children):
     """(les enfants que ce message désigne, ceux dont il parle peut-être). Désigné : leur nom ou leur titre y est en entier ;
-    un seul mot courant (« front », « Tarif ») ne compte que mis en avant : « pour front », « front : oui », « "front" ». Un
-    titre contenu dans un autre, au même endroit, ne compte pas. Peut-être : ce mot courant glissé dans une phrase, un
-    morceau de nom (« t12 », « login » pour t12-login), le numéro d'une PR, un titre que deux enfants partagent ; chaque
-    mention y est le groupe des enfants qu'elle peut viser."""
+    un seul mot courant (« front », « Tarif »), ou le titre d'un enfant résolu, ne compte que mis en avant : « pour front »,
+    « front : oui », « "front" ». Un titre contenu dans un autre, au même endroit, ne compte pas. Peut-être : ce mot glissé
+    dans une phrase, un morceau de nom (« t12 », « login » pour t12-login), le numéro d'une PR, un titre que deux enfants
+    partagent ; chaque mention y est le groupe des enfants qu'elle peut viser."""
     low, words, bits = text.casefold(), {}, {}
-    said, numbers = set(re.findall(r"\w+", low)), set(re.findall(r"(?:#|(?<!\w)pr |/pull/)(\d+)", low))
-    over = {c["name"] for c in children if c.get("group") == "Résolu"}  # i18n-ok : identifiant (groupe d'overview.json)
+    stem = lambda w: w.rstrip("sx") if len(w) > 4 else w
+    said, over = {stem(w) for w in re.findall(r"\w+", low)}, set()
+    numbers = set(re.findall(r"(?:#|(?<!\w)pr (?:n ?° ?)?|/pull/)(\d+)", low))
     for c in children:
-        name = flat(c["name"]).casefold()
-        for word in {name, flat(c.get("title")).casefold()} - {""}:
+        name, title = flat(c["name"]).casefold(), flat(c.get("title")).casefold()
+        parts, pr = re.split(r"[\W_]+", name), c["pr"] if isinstance(c.get("pr"), dict) else {}
+        if c.get("group") == "Résolu":  # i18n-ok : identifiant (groupe d'overview.json)
+            over.add(c["name"])
+            parts = [p for p in parts[:1] if not p.isdigit() and not p.isalpha()]  # d'un vieil enfant, seul son numéro : « t12 »
+        for word in {name, title} - {""}:
             if word in low:
-                words.setdefault(word, set()).add(c["name"])
-        for bit in said.intersection(re.split(r"[\W_]+", name)):
-            if len(bit) > 1 and re.search(r"\d", bit) or len(bit) > 3 and c["name"] not in over:
-                bits.setdefault(bit, set()).add(c["name"])
-        number = re.search(r"/(\d+)/?$", str((c["pr"] if isinstance(c.get("pr"), dict) else {}).get("url") or "")) if numbers else None
-        if number and number.group(1) in numbers:
+                words.setdefault(word, {})[c["name"]] = not word.isalpha() and (word == name or c["name"] not in over)
+        for bit in said.intersection(stem(p) for p in parts if len(p) > (3 if p.isalpha() else 2 if p.isdigit() else 1)):
+            bits.setdefault(bit, set()).add(c["name"])
+        number = re.search(r"/(\d+)/?$", str(pr.get("url") or ""))
+        if number and number.group(1) in (said | numbers if pr.get("state") == "OPEN" and c["name"] not in over else numbers):
             bits.setdefault("#" + number.group(1), set()).add(c["name"])
     named, end = set(), 0
     found = re.finditer(r"(?<![\w-])(?=(%s)(?![\w-]))" % "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)), low) if words else ()
@@ -5375,74 +5378,25 @@ def cited(text, children):
         if m.end(1) <= end:
             continue  # contenu dans un titre plus long, déjà vu
         end = m.end(1)
-        shown = (not word.isalpha() or re.match(r"\s*[:=»\"”`]", low[end:end + 3])
+        shown = (any(who.values()) or re.match(r"\s*[:=»\"”`]", low[end:end + 3])
                  or re.search(r"(?:(?<!\w)(?:pour|for)\s+|[«\"“`]\s*)$", low[max(0, m.start() - 8):m.start()]))  # i18n-ok : lit les deux langues
         if shown and len(who) == 1:
-            named |= who
-        elif shown or who - over:
+            named.update(who)
+        elif shown or set(who) - over:
             bits.setdefault(word, set()).update(who)
     return named, list(bits.values())
 
 
-# Les lignes du journal qui disent qu'un enfant attend quelqu'un (celles d'une PR ne valent que s'il t'a été laissé), et
-# celles qui disent qu'il n'attend plus.
-WAIT_LINES = ("blocked", "failed", "merge_refused", "waits_closed", "waits_late")
-PR_LINES = ("ci_failed", "changes_requested")
-OVER_LINES = ("merged", "cleaned")
-MOVED_LINES = RELAY_WORK + OVER_LINES + ("paused", "resume_due", "waiting")
-
-
-def waited(coord, c, lines, at, held):
-    """Vrai si cet enfant t'attendait, ou t'attendait peut-être, à l'instant at. lines : ses lignes du journal ; held : le
-    coordinateur s'en occupe."""
-    def mtime(mark):
-        try:
-            return os.stat(os.path.join(coord, "children", c["name"], mark)).st_mtime
-        except (OSError, ValueError):
-            return 0
-    # Une autorisation se donne dans sa fenêtre : écrire au coordinateur n'y répond pas.
-    log = [(event_epoch(r), r.get("event")) for r in lines if not about_permission(r.get("detail"))]
-    if (c.get("group") == "Résolu" and mtime("RESOLVED") <= at  # i18n-ok : identifiant (groupe d'overview.json)
-            and not any(t > at and ev in OVER_LINES for t, ev in log)):
-        return False  # il était déjà résolu
-    toi = mtime("TOI")  # laissé de nouveau après at, ce fichier ne dit plus ce qu'il en était : le journal, lui, le dit
-    past = [(t, ev) for t, ev in log if t <= at and ev in WAIT_LINES + PR_LINES + MOVED_LINES]
-    since = max([t for t, ev in log if ev == "rappel" and t <= at] + [toi if toi <= at else 0])
-    if past and (past[-1][1] in WAIT_LINES or (past[-1][1] in PR_LINES and toi > at)):
-        if not held or any(t > at for t, _ev in log):  # sinon il est chez le coordinateur depuis cette ligne
-            since = max(since, past[-1][0])
-    if not since or any(t > since and ev in MOVED_LINES for t, ev in past):
-        return False
-    reader = thread_reader(conversation_path(c.get("sessionId")))[0]
-    last = max([t for t in list(reader.heard) if t and t <= at] or [0]) if reader else 0
-    # Relancé avant ton message, il ne t'attendait plus ; sauf si ce tour-là était déjà fini : le journal n'en dit rien
-    # quand tout s'est passé entre deux passes du suivi, et il attend de nouveau.
-    return last <= since or any(last < t <= at for t in list(reader.ends))
-
-
-def told_children(coord, root, left, children, rows, held=()):
+def told_children(coord, root, left, children):
     """Parmi les enfants que le coordinateur t'a laissés, ceux dont tu viens de lui parler. left : [(enfant, depuis quand)] ;
-    children : tous ceux du projet ; rows : le journal ; held : ceux dont le coordinateur s'occupe. Chaque message vaut
-    pour ceux qu'il désigne ; s'il ne parle d'aucun enfant, pour le seul qui t'attendait quand tu l'as écrit. Dans le doute,
-    ils restent : chacun partira une fois relancé."""
+    children : tous ceux du projet. Chaque message vaut pour ceux qu'il désigne ; s'il ne parle d'aucun enfant, pour le seul
+    qui t'attendait quand tu l'as envoyé (only_waiting). Dans le doute, ils restent : chacun partira une fois relancé."""
     said = told_coordinator(coord, root, min(since for _c, since in left)) if left else []
-    told, lines = set(), {}
-    if said:
-        children = [c for c in children if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
-        for r in rows:
-            if isinstance(r, dict) and isinstance(r.get("child"), str):
-                lines.setdefault(r["child"], []).append(r)
-    for at, text in sorted(said):
-        still = {c["name"] for c, since in left if since <= at and c["name"] not in told}
-        if not still:
-            continue
-        named, maybe = cited(text, children)
-        if named:
-            told |= still & named
-        elif (len(still) == 1 and all(who & still for who in maybe)
-              and not any(waited(coord, c, lines.get(c["name"]) or [], at, c["name"] in held)
-                          for c in children if c["name"] not in still | told)):
-            told |= still
+    told, known = set(), [c for c in children if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"]]
+    for at, text, alone in said:
+        still = {c["name"] for c, since in left if since <= at}
+        named, maybe = cited(text, known) if still - told else ((), ())
+        told |= still.intersection(named or ([alone] if all(alone in who for who in maybe) else []))
     return told
 
 
@@ -5470,8 +5424,7 @@ def with_relay(slug, data):
     rows, seen, batches, todo = inputs
     states = relay_states(rows, seen, batches, todo, time.time(), coord)
     told = told_children(coord, root, [(c, left_at(coord, c["name"], states[c["name"]], rows)) for c, _ev in todo
-                                       if (states.get(c["name"]) or {}).get("state") in ("toi", "rendu")], data["children"], rows,
-                         {name for name, st in states.items() if st["state"] not in ("toi", "rendu")})
+                                       if (states.get(c["name"]) or {}).get("state") in ("toi", "rendu")], data["children"])
     kids = []
     for c in data["children"]:
         st = states.get(c.get("name")) if isinstance(c, dict) else None
@@ -5795,6 +5748,20 @@ def attention(slug, coord, root, data, wait=True):
     return {"data": data, "live": live, "coordinator": waits, "asked": asked, "lead": lead, "others": others, "counts": counts,
             "waiting": len(names) + len(others) + (1 if waits else 0),
             "who": sorted(names) + [waits] + sorted(sid for sid, _name in others)}
+
+
+def only_waiting(coord):
+    """Le seul enfant dont ce projet attend une réponse de toi en ce moment, ou "" s'il y en a plusieurs, ou aucun. Noté avec
+    ce que tu écris au coordinateur : un message qui ne parle d'aucun enfant vaut pour lui. Une autorisation ne compte
+    pas, elle se donne dans sa fenêtre ; une question du coordinateur, si."""
+    try:
+        slug = next(s for s, c in projects() if c == coord)
+        seen = attention(slug, coord, project_roots().get(slug), read_json(os.path.join(coord, "overview.json")) or {}, wait=False)
+        names = [c.get("name") for c in seen["data"].get("children") or [] if c.get("group") == "En attente de toi"  # i18n-ok : identifiant (groupe d'overview.json)
+                 and not c.get("ask") and "permission" not in str(c.get("waitingFor") or "")]
+        return names[0] if len(names) == 1 and seen["coordinator"] in ("", "permission") else ""
+    except Exception:  # dans le doute, personne : ton message part quoi qu'il arrive
+        return ""
 
 
 def waiting_items(held=False):
