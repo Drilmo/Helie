@@ -1160,6 +1160,8 @@ def main():
 
     sess = sessions(root)
     cli_ok = sess is not None
+    # L'heure de la dernière lecture réussie : une passe qui n'a pas pu lire les sessions répète ce que disait celle-là.
+    read_at = time.time() if cli_ok else state.get("sessions_at") or 0
     cdir = os.path.join(coord, "children")
     names = []
     if os.path.isdir(cdir):
@@ -1513,6 +1515,7 @@ def main():
         "updated": datetime.datetime.fromtimestamp(now).isoformat(timespec="seconds"),
         "paused": paused,
         "sessions_available": cli_ok,
+        "sessions_at": read_at,
         "rate_limits": limits or None,
         "usage_source": source or _("coordinator session"),
         "accounts": acc_rows,
@@ -1536,6 +1539,7 @@ def main():
 
     write(state_path, json.dumps({
         "at": now,
+        "sessions_at": read_at,
         "children": sigs,
         "prs": {u: v for u, v in pr_cache.items() if any((c.get("pr") or {}).get("url") == u for c in children)},
         "tokens": {f: v for f, v in tok_cache.items() if f in seen_files},
