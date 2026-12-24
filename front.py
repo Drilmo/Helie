@@ -5452,8 +5452,8 @@ def with_relay(slug, data):
         elif st and st["state"] in ("attend", "rappel_du"):  # i18n-ok : identifiant (état)
             c = dict(c, group="Chez le coordinateur", relay=st["ev"], relayHeld=True)  # il a choisi d'attendre ; i18n-ok : identifiant (groupe d'overview.json)
         elif st and st["state"] in ("toi", "rendu") and c["name"] in told:
-            c = dict(c, group="Chez le coordinateur", relay=st["ev"], relayTold=(st["state"] == "toi" and st["why"]) or True,
-                     relayToldAt=told[c["name"]])  # tu lui as répondu ; i18n-ok : identifiant (groupe d'overview.json)
+            c = dict(c, group="Chez le coordinateur", relay=st["ev"],  # tu lui as répondu ; i18n-ok : identifiant (groupe d'overview.json)
+                     relayTold=(st["state"] == "toi" and st["why"]) or True, relayToldAt=told[c["name"]])
         elif st and st["state"] in ("toi", "rendu"):
             c = dict(c, group="En attente de toi", relay=st["ev"], relayBack=True)  # il te le laisse ; i18n-ok : identifiant (groupe d'overview.json)
             if st["state"] == "rendu":
