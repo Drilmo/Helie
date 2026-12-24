@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
 ### Fixed
 
 - What you have already answered leaves "to deal with" right away, on every open page. The count in the left column and in
@@ -234,6 +236,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.3.2]: https://github.com/Drilmo/Helie/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Drilmo/Helie/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Drilmo/Helie/releases/tag/v0.3.0
 [0.2.5]: https://github.com/Drilmo/Helie/releases/tag/v0.2.5
