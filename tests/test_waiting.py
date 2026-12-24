@@ -18,6 +18,9 @@ SID = "0000000a-0000-4000-8000-000000000000"
 COORD = {"sessionId": "coord", "kind": "background", "state": "done", "status": "idle", "pid": 1}
 
 
+BUSY = {"state": "working", "group": "En cours"}
+
+
 def session(state="working", status="busy", sid=SID, name="t4-a7", **kw):
     return dict({"sessionId": sid, "name": name, "kind": "background", "state": state, "status": status, "pid": 2}, **kw)
 
@@ -59,7 +62,8 @@ class Waiting(R.Base):
     def sent(self, who="t4-a7", state="sent", ago=5, text="oui"):
         with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:
             json.dump({who: [{"id": "a" * 12, "text": text, "typed": text, "files": [], "state": state,
-                              "at": time.time() - ago, "sent_at": time.time() - ago, "why": ""}]}, f)
+                              "at": time.time() - ago, "sent_at": time.time() - ago, "why": "",
+                              "alone": ["t4-a7", time.time() - ago]}]}, f)
 
     def group(self):
         return F.with_asks(SLUG, F.read_json(os.path.join(self.coord, "overview.json")))[0]["children"][0]["group"]
@@ -238,16 +242,39 @@ class TestDejaRepondu(Waiting):
 
     def test_le_suivi_n_a_pas_pu_lire_les_sessions(self):
         """Il répète l'état d'avant ta réponse, sans la session : la liste du front, elle, dit qu'il travaille."""
-        path = os.path.join(self.coord, "overview.json")
-        self.blocked(sessionId=None)
-        with open(path, encoding="utf-8") as f:
-            data = dict(json.load(f), sessions_available=False)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        self.blind(20)
         self.listed(session(cwd=self.root), after=-10)
         self.everywhere(0)
         self.listed(session("blocked", "idle", cwd=self.root), after=-10)
         self.everywhere(1)
+
+    def blind(self, ago):
+        """Une passe qui n'a pas pu lire les sessions ; la dernière qui l'a pu les a lues « ago » secondes avant elle."""
+        path = os.path.join(self.coord, "overview.json")
+        self.blocked(sessionId=None)
+        with open(path, encoding="utf-8") as f:
+            data = dict(json.load(f), sessions_available=False)
+        if ago is not None:
+            data["sessions_at"] = os.path.getmtime(path) - ago
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def test_une_question_plus_recente_que_la_liste_reste(self):
+        """Le front l'a vu travailler, puis il a posé sa question, que le suivi a vue ; ensuite plus personne ne lit rien."""
+        for ago in (20, None, 0):  # None : un suivi plus ancien, qui ne dit pas quand il a lu les sessions
+            self.blind(ago)
+            for state, status in (("working", "busy"), ("done", "idle")):
+                self.listed(session(state, status, cwd=self.root), after=-40)
+                self.everywhere(1, (ago, state))
+            self.listed(session(cwd=self.root))  # lue après cette passe, elle, elle vaut mieux qu'elle
+            self.everywhere(0, ago)
+
+    def test_ta_reponse_pendant_que_plus_rien_ne_se_lit(self):
+        self.blind(40)
+        self.listed(session("blocked", "idle", cwd=self.root), after=-60)
+        conv, reader = self.talk(time.time() - 30)  # arrivée après la dernière lecture, avant cette passe
+        with conv, reader:
+            self.everywhere(0)
 
     def test_heure_d_hiver(self):
         """« updated » est à l'heure locale, sans décalage : à l'heure répétée, il se lit une heure trop tôt."""
@@ -285,6 +312,20 @@ class TestCoordinateur(Waiting):
         self.everywhere(1)
 
 
+    def test_un_message_du_front_n_est_pas_ta_reponse(self):
+        with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:
+            json.dump({"coordinateur": [{"id": "a" * 12, "text": "Tâche planifiée", "at": time.time(), "state": "queued", "auto": True}]}, f)
+        self.everywhere(1)
+
+    def test_sa_rangee_apres_une_commande(self):
+        self.lead = dict(COORD, id="c0", state="working", status="idle")
+        for asked, act in ((True, "blocked"), (False, "idle")):
+            with mock.patch.object(F, "asked_before_command", lambda s: asked), mock.patch.object(F, "replied", lambda coord, s: False), \
+                    mock.patch.object(ui, "project", side_effect=ui.project) as drawn:
+                F.project_page(SLUG, self.coord, True)
+            self.assertIn(act, [a["activity"] for a in list(drawn.call_args[0]) + list(drawn.call_args[1].values())
+                                if isinstance(a, dict) and "activity" in a])
+
     def test_une_commande_ne_fait_pas_oublier_sa_question(self):
         """Après /context, Claude Code dit la session au travail alors qu'aucun tour ne tourne."""
         self.lead = dict(COORD, id="c0", state="working", status="idle")
@@ -317,7 +358,11 @@ class TestLaisseParLeCoordinateur(Waiting):
             p.start()
             self.addCleanup(p.stop)
 
-    def told(self, ago, handled=0, status="busy", text="oui"):
+    def told(self, ago, handled=0, status="busy", text="oui", alone="t4-a7"):
+        """Ton message, arrivé dans la conversation du coordinateur. alone : le seul enfant qui t'attendait quand tu l'as
+        envoyé ; None : le front n'en sait rien de plus (tapé dans un terminal, ou déjà noté par le test)."""
+        if alone is not None:
+            self.note(text, ago + 1, False, alone)
         self.reader = mock.Mock(taken=self.now - ago, ended=handled, items=[{"role": "me", "text": text, "at": self.now - ago}],
                                 asked=[self.now - ago], ends=[self.now - 800] + ([handled] if handled else []))
         self.lead = dict(COORD, state="working" if status == "busy" else "done", status=status)
@@ -355,13 +400,13 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.everywhere(1)
         self.assertNotEqual(F.waiting_items()[0]["key"], key)  # une autre question : elle se signale à son tour
 
-    def note(self, text, ago, auto):
+    def note(self, text, ago, auto, alone="t4-a7"):
         with mock.patch.object(F.time, "time", return_value=self.now - ago):
-            F.sent_note(self.coord, "coordinateur", text, auto)
+            F.sent_note(self.coord, "coordinateur", text, auto, alone and [alone, self.now - ago])
 
     def test_un_message_automatique_n_est_pas_ta_reponse(self):
         self.note("Tâche planifiée (chaque jour) : fais le point", 601, True)
-        self.told(600, text="Tâche planifiée (chaque jour) : fais le point")
+        self.told(600, text="Tâche planifiée (chaque jour) : fais le point", alone=None)
         self.everywhere(1)
         with open(F.outbox_path(self.coord), "w", encoding="utf-8") as f:  # le même, encore dans la file
             json.dump({"coordinateur": [{"id": "a" * 12, "text": "fais le point", "at": self.now, "state": "queued", "auto": True}]}, f)
@@ -369,10 +414,10 @@ class TestLaisseParLeCoordinateur(Waiting):
 
     def test_un_message_ecrit_avant_et_remis_apres(self):
         self.note("continue", 850, False)  # écrit avant qu'il te laisse l'enfant, remis à la fin de son tour
-        self.told(600, text="continue")
+        self.told(600, text="continue", alone=None)
         self.everywhere(1)
         self.note("Postgres", 610, False)
-        self.told(600, text="continue\n\nPostgres")  # remis avec ta réponse, elle, écrite après
+        self.told(600, text="continue\n\nPostgres", alone=None)  # remis avec ta réponse, elle, écrite après
         self.everywhere(0)
 
     def test_une_tache_planifiee_apres_ta_reponse_ne_la_prolonge_pas(self):
@@ -409,13 +454,20 @@ class TestLaisseParLeCoordinateur(Waiting):
         self.reader.items.insert(0, {"role": "me", "text": "oui", "at": self.now - 89990})  # celui de la veille, déjà arrivé
         self.everywhere(0)
 
+    def test_tape_dans_un_terminal(self):
+        """Helie ne sait pas qui t'attendait alors : seul un message qui désigne l'enfant compte."""
+        self.told(60, text="Postgres", alone=None)
+        self.everywhere(1)
+        self.told(60, text="Pour t4-a7 : Postgres", alone=None)
+        self.everywhere(0)
+
     def test_un_message_court_n_en_cache_pas_un_autre(self):
         self.note("ok", 700, False)
         self.note("Tâche planifiée (chaque jour) : relis les tokens, ok ?", 601, True)
-        self.told(600, text="Tâche planifiée (chaque jour) : relis les tokens, ok ?")
+        self.told(600, text="Tâche planifiée (chaque jour) : relis les tokens, ok ?", alone=None)
         self.everywhere(1)
         self.note("va", 850, False)  # écrit avant qu'il te laisse l'enfant
-        self.told(600, text="Prends Postgres, on va au plus simple")  # tapé dans un terminal
+        self.told(600, text="t4-a7 : prends Postgres, on va au plus simple", alone=None)  # tapé dans un terminal
         self.everywhere(0)
 
     def test_un_tour_sans_fin_te_le_rend(self):
@@ -424,53 +476,229 @@ class TestLaisseParLeCoordinateur(Waiting):
         with mock.patch.object(F, "TOLD_MAX", 600):
             self.everywhere(1)
 
+    def scene(self, *left, **others):
+        """left : les enfants qu'il t'a laissés ; others : nom=ce qui change, pour les autres (« _ » vaut « - »)."""
+        self.handed = left
+        kids = dict({n: {} for n in left}, **{n.replace("_", "-"): kw for n, kw in others.items()})
+        self.overview(*[R.kid(n, **dict({"title": "Titre de " + n, "state": "blocked", "mergeError": None, "sessionId": n}, **kw))
+                        for n, kw in kids.items()])
+        self.hand_over()
+
+    def hand_over(self):
+        now, left = self.now, self.handed
+        self.log([R.row(now - 900, "blocked", n, detail="?") for n in left], batches=[self.batch(0, len(left), now - 890, now - 800)])
+        for n in left:
+            self.toi("?", now - 810, n)
+
+    def writes(self, text):
+        """Tu envoies ce message au coordinateur depuis sa page ; il est encore dans sa file."""
+        self.assertTrue(F.post_message(self.root, self.coord, "coordinateur", text)[0])
+
+    def arrives(self):
+        """Toute la file arrive dans sa conversation, et il s'y met."""
+        rows = F.outbox(self.coord)["coordinateur"]
+        self.reader = mock.Mock(taken=rows[-1]["at"], ended=0, ends=[], asked=[r["at"] for r in rows],
+                                items=[{"role": "me", "text": r["text"], "at": r["at"]} for r in rows])
+        self.lead = dict(COORD, state="working", status="busy")
+        os.remove(F.outbox_path(self.coord))
+
+    def forget(self):
+        self.lead, self.reader = dict(COORD), mock.Mock(items=[], asked=[], ends=[], taken=0)
+        for path in (F.outbox_path(self.coord), F.sent_path(self.coord)):
+            if os.path.exists(path):
+                os.remove(path)
+
+    def left(self):
+        data = F.with_asks(SLUG, F.read_json(os.path.join(self.coord, "overview.json")))[0]
+        return [c["name"] for c in data["children"] if c["group"] == "En attente de toi"]
+
     def test_plusieurs_enfants_laisses(self):
         """Ta réponse ne retire que ceux dont elle parle."""
-        now = self.now
-        kids = [R.kid(n, title=t, state="blocked", mergeError=None, sessionId=n) for n, t in
-                (("base", "Choisir la base"), ("domaine", "Nom de domaine"), ("autre", "Autre chose"))]
-        kids[2].update(state="working", group="En cours")
-        self.overview(*kids)
-        self.log([R.row(now - 900, "blocked", n, detail="?") for n in ("base", "domaine")], batches=[self.batch(0, 2, now - 890, now - 800)])
-        for n in ("base", "domaine"):
-            self.toi("?", now - 810, n)
-        groups = lambda: [c["group"] == "En attente de toi" for c in F.with_asks(SLUG, F.read_json(os.path.join(self.coord, "overview.json")))[0]["children"][:2]]
-        self.assertEqual(groups(), [True, True])
-        for text, left in (("fais le point", [True, True]), ("Pour base : Postgres", [False, True]), ("Nom de domaine : example.com", [True, False]),
-                           ("base : Postgres, domaine : example.com", [False, False]), ("la database est lente", [True, True]),
-                           ("Pour base, prends Postgres", [False, True]), ("on garde la base actuelle", [True, True])):
-            self.told(60, text=text)
-            self.assertEqual(groups(), left, text)
-            self.lead, self.reader = dict(COORD), mock.Mock(items=[], asked=[], ends=[], taken=0)
-            self.sent("coordinateur", text=text)
-            self.assertEqual(groups(), left, text)
-            os.remove(F.outbox_path(self.coord))
-        # une réponse à l'un, puis une autre qui ne cite personne : elle vaut pour celui qui reste
-        self.told(60, text="Pour base : Postgres")
-        self.reader.items.append({"role": "me", "text": "example.com", "at": now - 30})
-        self.reader.asked.append(now - 30)
-        self.assertEqual(groups(), [False, False])
-        self.reader.items.reverse()  # l'inverse : le message sans nom date d'avant, quand il en restait deux
-        self.reader.items[0]["at"], self.reader.items[1]["at"] = now - 60, now - 30
-        self.assertEqual(groups(), [False, True])
-        # « base » est relancée après ton message sans nom : il ne vaut pas pour autant pour « domaine »
-        kids[0].update(state="working", group="En cours")
-        self.overview(*kids)
-        self.told(60, text="Postgres")
-        self.assertEqual(groups(), [False, True])
-        self.toi("encore ?", now - 20, "base")  # et même si le coordinateur te l'a laissée de nouveau entre-temps
-        self.assertEqual(groups(), [False, True])
-        self.toi("?", now - 810, "base")
-        # relancée avant ton message, elle ne t'attendait plus : il vaut pour « domaine »
-        self.talks["base"] = mock.Mock(items=[{"role": "peer", "text": "reprends", "at": now - 100}], asked=[], ends=[], taken=0)
-        self.assertEqual(groups(), [False, False])
-        # il n'en reste qu'un, et ton message parle d'un autre enfant du projet
-        os.remove(os.path.join(self.coord, "children", "base", "TOI"))
-        self.told(60, text="autre : arrête-toi là")
-        self.assertEqual(groups(), [False, True])
-        kids[2].update(group="Résolu", state="done", resolved=True)  # résolu, il ne peut pas être celui dont tu parles
-        self.overview(*kids)
-        self.assertEqual(groups(), [False, False])
+        self.scene("base", "domaine")
+        for text, left in (("fais le point", "base domaine"), ("Pour base : Postgres", "domaine"), ("Titre de domaine : example.com", "base"),
+                           ("base : Postgres, domaine : example.com", ""), ("la database est lente", "base domaine"),
+                           ("Pour base, prends Postgres", "domaine"), ("on garde la base actuelle", "base domaine")):
+            self.forget()
+            self.writes(text)
+            self.assertEqual(self.left(), left.split(), text)
+            self.arrives()
+            self.assertEqual(self.left(), left.split(), text)
+
+    def test_deux_messages_a_la_suite(self):
+        self.scene("base", "domaine")
+        self.writes("Pour base : Postgres")
+        self.writes("example.com")  # il ne restait que lui
+        self.assertEqual(self.left(), [])
+        self.arrives()
+        self.assertEqual(self.left(), [])
+        self.scene("domaine", base=BUSY)  # « base » est relancée la première
+        self.assertEqual(self.left(), [])
+        self.forget()
+        self.scene("base", "domaine")
+        self.writes("example.com")  # l'inverse : il en restait deux
+        self.writes("Pour base : Postgres")
+        self.assertEqual(self.left(), ["domaine"])
+        self.arrives()
+        self.assertEqual(self.left(), ["domaine"])
+
+    def test_ce_qui_change_apres_ton_message(self):
+        """Il vaut pour qui t'attendait quand tu l'as envoyé, quoi que deviennent les autres ensuite."""
+        closed = {"state": "done", "group": "Résolu", "pr": {"state": "CLOSED", "url": "u"}}
+        self.scene("base", "domaine")
+        self.writes("laisse tomber celle-là")
+        self.arrives()
+        for later in (BUSY, closed, {"state": "done", "group": "Inactif"}):
+            self.scene("domaine", base=later)
+            self.assertEqual(self.left(), ["domaine"], later)
+        self.forget()
+        for before in (BUSY, closed, {"state": "done", "group": "Inactif"}, {"group": "Prêt pour relecture", "state": "done"}):
+            self.scene("domaine", base=before)
+            self.writes("example.com")
+            self.arrives()
+            self.assertEqual(self.left(), [], before)
+            self.scene("domaine", base={})  # l'autre se met à t'attendre : il ne te rend pas celui à qui tu as répondu
+            self.assertEqual(self.left(), ["base"], before)
+            self.scene("domaine", base=BUSY)
+            self.assertEqual(self.left(), [], before)
+            self.forget()
+
+    def test_le_seul_qui_t_attendait(self):
+        ask = {"ask": 1, "waitingFor": "permission"}
+        who = lambda: (F.only_waiting(self.coord) or [None])[0]
+        for left, others, alone in ((("base",), {}, "base"), (("base", "domaine"), {}, None), (("base",), {"front": BUSY}, "base"), ((), {"front": BUSY}, None),
+                                    (("base",), {"front": {}}, None),  # bloqué aussi, sans t'avoir été laissé
+                                    (("base",), {"front": ask}, "base"),  # une autorisation se donne dans sa fenêtre
+                                    (("base",), {"front": {"waitingFor": "permission prompt"}}, "base")):
+            self.live = asks(*[n for n, kw in others.items() if kw.get("ask")])
+            self.scene(*left, **others)
+            self.assertEqual(who(), alone, (left, others))
+        self.live = {}
+        self.scene("base")
+        with mock.patch.object(F, "coordinator_waits", lambda *a, **k: ("answer", False)):  # sa propre question : ta réponse peut être pour lui
+            self.assertIsNone(who())
+            self.writes("oui")
+        self.assertEqual(self.left(), ["base"])
+        with mock.patch.object(F, "coordinator_waits", lambda *a, **k: ("failed", False)):  # arrêté sur une erreur : ce n'est pas une question
+            self.assertEqual(who(), "base")
+        for broken in ("", "[]", '{"children": 3}', '{"children": [3]}'):  # rien de tout cela n'empêche un envoi
+            with open(os.path.join(self.coord, "overview.json"), "w", encoding="utf-8") as f:
+                f.write(broken)
+            self.assertIsNone(who(), broken)
+            self.writes("encore")
+        self.assertIsNone(F.only_waiting(self.coord + "x"))
+
+    def later(self, seconds):
+        """Le temps passe : tout ce qui est noté, et les conversations, vieillissent d'autant."""
+        self.now -= seconds
+        for path in (F.outbox_path(self.coord), F.sent_path(self.coord)):
+            data = F.read_json(path)
+            for r in [r for rows in (data or {}).values() for r in rows]:
+                r["at"] -= seconds
+                if r.get("alone"):
+                    r["alone"][1] -= seconds
+            if data:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+        self.reader.ends = [t - seconds for t in self.reader.ends]
+        self.reader.asked = [t - seconds for t in self.reader.asked]
+        self.reader.items = [dict(it, at=it["at"] - seconds) for it in self.reader.items]
+        self.hand_over()
+
+    def answers(self):
+        """Il finit son tour, et ne relance personne."""
+        self.reader.ends = self.reader.ends + [time.time()]
+        self.lead = dict(COORD)
+
+    def test_un_echange_a_plusieurs_messages(self):
+        """Après ton premier message plus rien n'est affiché ; la suite de l'échange porte sur le même enfant."""
+        self.scene("base")
+        self.writes("quelle différence entre les deux ?")
+        self.arrives()
+        self.later(20)
+        self.answers()
+        self.later(100)
+        self.writes("Postgres")
+        self.arrives()
+        self.later(F.RELAY_GRACE)  # il travaille sur ta vraie réponse, le premier tour est fini depuis longtemps
+        self.assertEqual(self.left(), [])
+        self.answers()
+        self.later(F.RELAY_GRACE + 20)
+        self.assertEqual(self.left(), ["base"])  # il n'en a rien fait
+        self.forget()
+        self.writes("fais le point")
+        for _turn in range(5):  # on parle longtemps d'autre chose : il ne reste pas caché tant que dure la conversation
+            self.arrives()
+            self.later(20)
+            self.answers()
+            self.later(170)
+            self.writes("et ensuite ?")
+        self.assertEqual(F.only_waiting(self.coord), None)
+        self.arrives()
+        self.later(30)
+        self.assertEqual(self.left(), ["base"])
+
+    def test_le_meme_mot_deux_fois(self):
+        self.scene("base")
+        self.writes("oui")
+        self.scene("base", "domaine")
+        self.assertEqual(self.left(), ["domaine"])
+        self.writes("oui")  # remis d'un bloc avec le premier : chacun vaut pour le sien
+        self.arrives()
+        self.assertEqual(self.left(), [])
+        self.reader.items = [{"role": "me", "text": "oui\n\noui", "at": self.reader.asked[-1]}]
+        self.reader.asked = self.reader.asked[-1:]
+        self.assertEqual(self.left(), [])
+
+    def test_reessayer(self):
+        """Il repart maintenant : il vaut pour qui t'attend maintenant."""
+        self.scene("base")
+        self.writes("Postgres")
+        box = F.outbox(self.coord)
+        box["coordinateur"][0].update(state="failed", why="panne")
+        F.outbox_save(self.coord, box)
+        self.assertEqual(self.left(), ["base"])
+        send_id = box["coordinateur"][0]["id"]
+        self.scene("base", "domaine")
+        self.assertTrue(F.cancel_message(SLUG, self.root, self.coord, "coordinateur", send_id, "reessayer")[0])
+        self.assertEqual(self.left(), ["base", "domaine"])
+        self.arrives()
+        self.assertEqual(self.left(), ["base", "domaine"])
+
+    def test_un_message_a_propos_d_un_autre_enfant(self):
+        done = {"state": "done", "group": "Résolu", "resolved": True}
+        self.scene("base", front=BUSY, t12_login=dict(BUSY, pr={"state": "OPEN", "url": "https://github.com/a/b/pull/45"}),
+                   t7_menu=dict(done, title="Accueil"), t3_s3_upload=dict(done, title="Mode sombre"), fix_node_20=done)
+        for text in ("relance front, il est figé", "Demande à front où il en est", "dis à Front de continuer", "relance login", "les logins cassent",
+                     "où en est t12 ?", "fusionne la #45", "regarde la PR 45", "fusionne la PR n° 45", "fusionne la 45",
+                     "t7-menu : il manque un test", "rouvre t7", "« Accueil » : à refaire"):
+            self.forget()
+            self.writes(text)
+            self.assertEqual(self.left(), ["base"], text)
+        for text in ("Postgres", "la base doit être Postgres", "oui, fais au plus simple", "l'accueil attendra, prends SQLite", "mets-les sur S3",
+                     "20 Mo maximum", "en mode sombre aussi", "prends la version 46"):
+            self.forget()
+            self.writes(text)
+            self.assertEqual(self.left(), [], text)
+
+    def test_ce_qui_n_est_pas_ta_reponse(self):
+        self.told(60, text="/kb range la mémoire", alone="t4-a7")  # un skill, arrivé dans sa conversation
+        self.everywhere(1)
+        self.told(60, text="[Request interrupted by user]")  # à la même seconde qu'un vrai message
+        self.everywhere(1)
+        text = "Tâche planifiée (chaque jour) : fais le point"  # deux fois la même, la seconde écrite pendant la remise de la première
+        self.note(text, 215, True)
+        self.note(text, 203, True)
+        self.told(60, text=text, alone=None)
+        self.reader.items.insert(0, {"role": "me", "text": text, "at": self.now - 200})
+        self.reader.asked.append(self.now - 200)
+        self.everywhere(1)
+
+    def test_un_long_journal_colle(self):
+        self.scene("base", api=dict(BUSY, title="Connexion"))
+        began = time.process_time()
+        self.writes("Regarde ce journal :\n" + "2026-12-23 10:00:00 GET /v1/api: /users 200 api ok\n" * 6000)
+        self.assertEqual(self.left(), ["base"])
+        self.assertLess(time.process_time() - began, 5)
 
     def test_ce_que_dit_le_front_est_marque(self):
         with mock.patch.object(F, "coordinator_session", lambda root, force=False, wait=True: COORD):
@@ -558,7 +786,17 @@ class TestCites(unittest.TestCase):
                             ("Pour api : garde les routes du front actuel", {"api"}), ("la tarification attendra", set()), ("le tarif est bon", set()),
                             ("« Tarif » : 9 €", {"front"}), ("t1-login et t2-google : oui", {"t1-login", "t2-google"}), ("xt1-login", set()),
                             ("for front use Vite", {"front"}), ("", set())):
-            self.assertEqual(F.cited(F.flat(text), kids), names, text)
+            self.assertEqual(F.cited(F.flat(text), kids)[0], names, text)
+
+    def test_peut_etre(self):
+        kids = [{"name": n, "title": t, "group": g} for n, t, g in (
+            ("t1-login", "Connexion", "En cours"), ("t2-menu", "Connexion", "Résolu"), ("front", "Site", "En cours"), ("kb", "Accueil", "Résolu"))]
+        kids[0]["pr"], kids[1]["pr"] = ({"url": "https://github.com/a/b/pull/%d" % n, "state": st} for n, st in ((46, "OPEN"), (45, "MERGED")))
+        for text, may in (("fusionne la 46", [{"t1-login"}]), ("relance front", [{"front"}]), ("où en est t2 ?", [{"t2-menu"}]), ("le login casse", [{"t1-login"}]), ("le menu casse", []),
+                          ("voir #45", [{"t2-menu"}]), ("voir la PR 45", [{"t2-menu"}]), ("il en reste 45", []), ("l'accueil", []),
+                          ("« connexion » : oui", [{"t1-login", "t2-menu"}]), ("vas-y", [])):
+            named, maybe = F.cited(F.flat(text), kids)
+            self.assertEqual((named, sorted(maybe, key=sorted)), (set(), may), text)
 
     def test_sans_les_pieces_jointes(self):
         self.assertEqual(F.own_words("Postgres\n\n%s\n- /x/site/inbox/a.png" % F.ATTACH_HEAD), "Postgres")

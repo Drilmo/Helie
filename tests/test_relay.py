@@ -176,7 +176,7 @@ class TestCoordinateurBloque(Base):
                 (4000, base, {"relayFrom": "rappel"}, ["p/coordinateur/attend"], 2),
                 (4000, base, {"group": "Prêt pour relecture"}, ["p/coordinateur/attend"], 1),
                 (4000, prompt, {}, ["p/coordinateur/permission"], 2)):
-            with mock.patch.object(F, "thread_reader", lambda path: (mock.Mock(turn_at=began), "1")):
+            with mock.patch.object(F, "thread_reader", lambda path: (mock.Mock(taken=began), "1")):
                 items, glob, _home = self.waits(session, **dict({"group": "En attente de toi", "relayBack": True}, **child))
             self.assertEqual(([i["key"] for i in items], glob["waiting"]), (keys, count), (began, child))
 

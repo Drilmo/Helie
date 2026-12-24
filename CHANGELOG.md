@@ -15,9 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   come back to them and when you send a message, and they take into account a message on its way, a permission you have
   given and a session back at work.
 - A child the coordinator left to you leaves the list when you answer the coordinator, instead of waiting for the child to
-  have worked again. When several are left to you, only the ones your message names leave; a message that names none
-  counts when a single one was waiting. It comes back if the coordinator finishes its turn without putting the child back to
-  work.
+  have worked again. When several are left to you, only the ones your message names leave; a message that speaks
+  of no child counts when a single one was waiting as you sent it from Helie. It comes back if the coordinator finishes its
+  turn without putting the child back to work.
 - A command such as `/context`, a scheduled task or a message Helie writes itself no longer passes for your answer, and a
   command sent to the coordinator no longer hides the question it asked you.
 - The home page title, the left column, the top bar and the notifications count the same things. An account to sign in
