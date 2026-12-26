@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-26
+
 ### Fixed
 
 - Pages no longer hang when the coordinator's conversation has grown very long (hundreds of megabytes, once it holds
@@ -243,6 +245,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.3.3]: https://github.com/Drilmo/Helie/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Drilmo/Helie/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Drilmo/Helie/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Drilmo/Helie/releases/tag/v0.3.0
