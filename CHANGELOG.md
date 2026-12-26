@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Pages no longer hang when the coordinator's conversation has grown very long (hundreds of megabytes, once it holds
+  screenshots). When the conversation grew while pages were waiting to read it, each of them read it again from the start,
+  one after the other; since 0.3.2 every page reads it, so the whole of Helie stopped answering. It now only reads what
+  was added, line by line, without loading the file into memory.
+
 ## [0.3.2] - 2026-12-24
 
 ### Fixed

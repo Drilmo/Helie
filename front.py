@@ -1012,6 +1012,9 @@ class TailReader:
     jusqu'à plusieurs minutes quand les pages s'empilaient. Les classes filles disent quoi retenir de chaque ligne."""
 
     HEAD = 512  # premiers octets retenus : s'ils changent, le fichier a été réécrit, et on le relit depuis le début
+    TAIL = 200
+    # Une conversation peut dépasser le gigaoctet (des captures d'écran y sont gardées) : elle se lit ligne à ligne, jamais
+    # d'un bloc, et ce qui est lu est acquis au fur et à mesure.
 
     def __init__(self):
         self.lock = threading.Lock()  # une lecture à la fois ; deux pages sur le même fil se partagent son résultat
@@ -1020,6 +1023,7 @@ class TailReader:
 
     def reset(self):
         self.ino, self.head, self.offset = None, b"", 0
+        self.tail = b""  # la fin de la dernière ligne lue : changée, des lignes ont été retirées puis d'autres écrites
 
     def line(self, o):
         pass
@@ -1027,27 +1031,63 @@ class TailReader:
     def finish(self):
         pass
 
-    def update(self, path, st):
+    def refresh(self, path):
+        """Lit ce qui s'est ajouté au fichier depuis la dernière fois ; renvoie la signature de ce qui a été lu. Le fichier
+        n'est mesuré qu'une fois son tour venu : mesuré avant d'attendre, il paraissait plus court que ce qu'une autre page
+        venait d'en lire, donc réécrit, et chaque page en attente le relisait en entier."""
+        with self.lock:
+            try:
+                st = os.stat(path)
+                if self.sig != "%d-%d" % (st.st_mtime_ns, st.st_size):
+                    self.sig = self.update(path)
+            except OSError:
+                pass  # fichier déplacé entre-temps : on garde la lecture précédente, le passage suivant réessaiera
+            return self.sig or "0"
+
+    def update(self, path):
         with open(path, "rb") as fh:
-            if self.offset and (st.st_ino != self.ino or st.st_size < self.offset or fh.read(len(self.head)) != self.head):
+            st = os.fstat(fh.fileno())
+            if self.offset and not self.follows(fh, st):
                 self.reset()
             if not self.offset:
                 fh.seek(0)
                 self.ino, self.head = st.st_ino, fh.read(self.HEAD)
             fh.seek(self.offset)
-            data = fh.read()
-        end = data.rfind(b"\n") + 1  # une dernière ligne pas encore finie sera lue au passage suivant
-        for raw in data[:end].split(b"\n"):
-            if not raw.strip():
-                continue
-            try:
-                o = json.loads(raw.decode("utf-8", "replace"))
-            except ValueError:
-                continue
-            if isinstance(o, dict):
-                self.line(o)
-        self.offset += end
+            for raw in fh:
+                if not raw.endswith(b"\n"):
+                    break  # une dernière ligne pas encore finie sera lue au passage suivant
+                self.offset += len(raw)
+                self.tail = raw[-self.TAIL:]
+                if not raw.strip():
+                    continue
+                try:
+                    o = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if isinstance(o, dict):
+                    try:
+                        self.line(o)
+                    except Exception:  # une ligne d'une forme inattendue : la sauter vaut mieux que perdre toute la page
+                        traceback.print_exc()
         self.finish()
+        return "%d-%d" % (st.st_mtime_ns, st.st_size)
+
+    def follows(self, fh, st):
+        """Vrai si le fichier continue celui qui a été lu : le même, pas plus court, même début, même dernière ligne lue."""
+        if st.st_ino != self.ino or st.st_size < self.offset or fh.read(len(self.head)) != self.head:
+            return False
+        fh.seek(self.offset - len(self.tail))
+        return fh.read(len(self.tail)) == self.tail
+
+
+def reader_of(cache, path, make, most):
+    """La lecture gardée pour ce fichier, ou une neuve. Au-delà de most, la moins récemment demandée est oubliée : les
+    oublier toutes faisait relire en entier les plus longues, qui servent à chaque page. À appeler sous le verrou de cache."""
+    reader = cache.pop(path, None) or make()
+    cache[path] = reader  # remise en dernier : la première du dictionnaire est la plus ancienne
+    for old in [p for p, r in cache.items() if r is not reader and not r.lock.locked()][:max(0, len(cache) - most)]:
+        del cache[old]  # une lecture en cours, la première d'une longue conversation, n'est jamais oubliée
+    return reader
 
 
 INTERRUPTED = "[Request interrupted by user"  # la ligne que Claude Code écrit quand on coupe un tour
@@ -1176,25 +1216,11 @@ class ThreadReader(TailReader):
 
 def thread_reader(path):
     """(lecture à jour de la conversation, signature du fichier) ; (None, "0") si elle n'existe pas."""
-    try:
-        st = os.stat(path)
-    except (OSError, TypeError):
+    if not path or not os.path.exists(path):
         return None, "0"
-    sig = "%d-%d" % (st.st_mtime_ns, st.st_size)
     with _THREADS_LOCK:
-        reader = _THREADS.get(path)
-        if reader is None:
-            if len(_THREADS) > 40:
-                _THREADS.clear()
-            reader = _THREADS[path] = ThreadReader()
-    with reader.lock:
-        if reader.sig != sig:
-            try:
-                reader.update(path, st)
-                reader.sig = sig
-            except OSError:
-                pass  # fichier déplacé entre-temps : on garde la lecture précédente, le passage suivant réessaiera
-    return reader, sig
+        reader = reader_of(_THREADS, path, ThreadReader, 40)
+    return reader, reader.refresh(path)
 
 
 def thread_items(path):
@@ -1268,25 +1294,12 @@ def agent_reader(base, agent_id):
             if len(_AGENT_PATHS) > 2000:
                 _AGENT_PATHS.clear()
             _AGENT_PATHS[key] = path
-    try:
-        st = os.stat(path)
-    except OSError:
+    if not os.path.exists(path):
         return None
-    sig = "%d-%d" % (st.st_mtime_ns, st.st_size)
     with _AGENT_LOCK:
-        reader = _AGENT_READERS.get(path)
-        if reader is None:
-            if len(_AGENT_READERS) > 300:
-                _AGENT_READERS.clear()
-            reader = _AGENT_READERS[path] = AgentReader()
-    with reader.lock:
-        if reader.sig != sig:
-            try:
-                reader.update(path, st)
-                reader.sig = sig
-            except OSError:
-                pass
-        return reader
+        reader = reader_of(_AGENT_READERS, path, AgentReader, 300)
+    reader.refresh(path)
+    return reader
 
 
 def model_label(model):
