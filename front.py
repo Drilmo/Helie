@@ -913,9 +913,30 @@ def activity_of(s):
         return "terminal"
     if s.get("state") == "blocked":
         return "blocked"
-    if s.get("status") == "busy":
+    if s.get("status") == "busy" and not waits_on_command(s):
         return "busy"
     return "idle" if s.get("pid") else "asleep"
+
+
+def session_file(s):
+    """Ce que le processus de cette session dit de lui-même en ce moment (~/.claude/sessions/<pid>.json), ou {}."""
+    pid = (s or {}).get("pid")
+    data = read_json(os.path.join(CLAUDE_HOME, "sessions", "%d.json" % pid)) if isinstance(pid, int) else None
+    return data if isinstance(data, dict) and data.get("sessionId") and data["sessionId"] == s.get("sessionId") else {}
+
+
+def waits_on_command(s):
+    """Vrai si le tour de cette session est fini et qu'il ne lui reste que des commandes lancées en fond (une boucle qui
+    attend une CI, par exemple). « claude agents » la dit « busy » tant qu'elles tournent, son propre fichier « shell ».
+
+    On peut alors lui écrire : ces commandes survivent à l'arrêt de la session, qui les retrouve en reprenant et apprend
+    leur fin. Un agent ou une surveillance lancés en fond seraient coupés, eux : on attend qu'ils aient fini. Un fichier
+    absent ou en cours d'écriture ne dit rien : elle est tenue pour occupée, le passage suivant relira."""
+    if not s or s.get("status") != "busy" or session_file(s).get("status") != "shell":
+        return False
+    flight = job_state(s).get("inFlight")
+    kinds = flight.get("kinds") if isinstance(flight, dict) else None
+    return isinstance(kinds, list) and all(k == "local_bash" for k in kinds)
 
 
 def conversation_path(session_id):
@@ -1743,7 +1764,8 @@ def coordinator_state(root, coord):
             launch = f.read().split()[:3]
     except OSError:
         launch = None
-    return {"exists": True, "busy": act == "busy", "launch": launch,
+    # Relancé, il part dans une copie : la commande qu'il attend n'y serait plus, on le laisse la finir.
+    return {"exists": True, "busy": act == "busy" or waits_on_command(s), "launch": launch,
             "stale": launch is None or len(launch) < 3 or launch != want}
 
 
@@ -2124,20 +2146,25 @@ def box_recover():
             pass
 
 
-def deliver(root, s, text):
+def deliver(root, s, text, stuck=False):
     """Remet un message à une session en arrière-plan. Renvoie (réussi, explication) ; réussi vaut None quand ce n'est
     pas le moment (elle vient de reprendre avec un autre message) : on repassera.
 
     Claude Code ne sait remettre un message qu'à une session dont le processus est arrêté :
     il la réveille alors avec ses réglages. Envoyé à une session encore ouverte, le message
     partirait dans une copie. On endort donc d'abord la session, ce qui est sans effet sur
-    son travail puisqu'on ne le fait que lorsqu'elle est au repos.
+    son travail puisqu'on ne le fait que lorsqu'elle est au repos. Elle a pu s'y remettre depuis que la liste
+    a été lue (un enfant lui écrit, sa commande de fond finit) : on le regarde une dernière fois, juste avant. Un tour
+    qui commencerait pendant l'arrêt même serait repris avec ce message. stuck : elle est figée au milieu d'un tour,
+    et c'est ce message qui la relance.
     text peut être une fonction, appelée juste avant la reprise : elle donne le message, ou "" s'il a été annulé
     pendant qu'on endormait la session, qui reste alors endormie.
     """
     with _SEND_LOCK:
         if time.time() - _RESUMED.get(s.get("sessionId"), 0) < RESUME_GAP:
             return None, _("It has just resumed with another message.")
+        if s.get("state") != "blocked" and not stuck and session_file(s).get("status") == "busy":
+            return None, STATUS_TEXT["busy"]
         if s.get("pid"):
             claude(["stop", s["id"]], cwd=root, timeout=30)
             for turn in range(54):  # huit secondes au plus
@@ -2227,7 +2254,7 @@ def deliver_batch(coord, root, who, s):
 
     began = time.time()
     try:
-        ok, why = deliver(root, s, final_text)
+        ok, why = deliver(root, s, final_text, stuck=stalled_child(coord, who))
     except Exception as exc:  # la remise n'a pas pu se faire : le message le dit, rien n'est perdu
         ok, why = False, _("Delivery failed: %s") % exc
     now = time.time()
@@ -2274,7 +2301,8 @@ def deliver_pending():
         act = activity_of(s)
         if act == "none" and now - (_SESS.get("lost") or 0) < 600:
             continue  # liste illisible pour l'instant : la session n'a pas disparu, le message attend le passage suivant
-        if act in ("busy", "blocked") or (s or {}).get("state") == "done":
+        if (act in ("busy", "blocked") or (s or {}).get("state") == "done"
+                or waits_on_command(s) and s.get("state") != "failed"):
             drop_wake(coord, who)  # reparti ou fini entre-temps : le remettre au travail lui ferait refaire, ou perdre, un tour
         if being_revived(s):
             continue
@@ -5565,7 +5593,7 @@ def delete_child(root, coord, name):
     Claude Code refuse de lui-même s'il reste du travail non committé ou non poussé : rien n'est forcé."""
     s = find_session(root, name, force=True)
     if s is not None:
-        if activity_of(s) == "busy":
+        if activity_of(s) == "busy" or waits_on_command(s):
             return False, _("It is working: stop its session first.")
         rc, out = run_script(["bash", os.path.join(root, "coord", "clean-children.sh"), name], root, timeout=200)
         sessions(force=True)
@@ -7155,7 +7183,8 @@ def chat_view(slug, root, coord, who, show_all=False):
     reader, sig = thread_reader(conversation_path(session_id))
     items = reader.view if reader else []
     job = job_state(s) if act not in ("gone", "none", "terminal") else {}
-    work = work_view(act, reader, job)
+    resting = waits_on_command(s)  # son tour est fini, une commande de fond tourne : on peut lui écrire, elle n'a pas fini
+    work = work_view("busy" if resting else act, reader, job)
     agents = agents_view(conversation_path(session_id), job)
     # Tes messages en route vers cette session, de l'envoi à leur arrivée dans sa conversation : chacun garde sa place
     # au bas du fil et dit où il en est. busy : elle travaille, il attend la fin de son tour.
@@ -7167,7 +7196,7 @@ def chat_view(slug, root, coord, who, show_all=False):
     relayed = who == "coordinateur" and any(
         isinstance(x, dict) and x.get("status") == "busy" and x.get("sessionId") != session_id
         and (os.path.realpath(x.get("cwd") or "") + os.sep).startswith(real + os.sep) for x in sessions())
-    plan = session_plan(conversation_path(session_id), act, coord, relayed, session_id, who == "coordinateur")
+    plan = session_plan(conversation_path(session_id), "busy" if resting else act, coord, relayed, session_id, who == "coordinateur")
     items = fold_quiet(items)  # avant de couper : un groupe replié compte pour un seul élément
     older = len(items) > 80 and not show_all
     if older:
@@ -7188,6 +7217,8 @@ def chat_view(slug, root, coord, who, show_all=False):
     items = items + en_route
     pending = (_("1 message waiting to be sent.") if waiting == 1 else _("%d messages waiting to be sent.") % waiting) if waiting else ""
     status, status_kind = (_("It is waiting for your permission, below.") if asks else STATUS_TEXT[act]), None  # STATUS_TEXT traduit à la lecture
+    if resting and act == "idle" and not asks:
+        status = _("Its turn is over: it is waiting for a command it left running. Your message reaches it right away.")
     if act == "blocked" and not asks and not wants_permission(s or {}):
         status = _("It is waiting for your answer.")  # il a fini son tour sur une question : ce n'est pas une demande d'autorisation
     if (not asks and who != "coordinateur" and act in ("blocked", "idle", "asleep")

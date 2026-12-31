@@ -367,7 +367,8 @@ class Front(unittest.TestCase):
         self.session, self.ran = {}, []
         F._ACTED.clear()
         F._REVIVED.clear()
-        for p in (mock.patch.object(F, "find_session", lambda root, name, force=False, wait=True: self.session.get(name)),
+        for p in (mock.patch.object(F, "CLAUDE_HOME", os.path.join(self.tmp, "home")),
+                  mock.patch.object(F, "find_session", lambda root, name, force=False, wait=True: self.session.get(name)),
                   mock.patch.object(F, "sessions", lambda *a, **k: []), mock.patch.object(F.time, "sleep", lambda s: None),
                   mock.patch.object(F, "project_mode", lambda root: "auto"),
                   mock.patch.object(F, "launch", lambda cmd, cwd: self.ran.append(cmd[1:])),
@@ -446,7 +447,7 @@ class Front(unittest.TestCase):
         sent = []
         with mock.patch.object(F, "projects", lambda: [("p", self.coord)]), mock.patch.object(F, "project_roots", lambda: {"p": self.root}), \
                 mock.patch.object(F, "find_session", lambda *a, **k: session), mock.patch.object(F, "thread_items", lambda path: ([], "0")), \
-                mock.patch.object(F, "deliver", lambda root, s, text: sent.append(text()) or (True, "")):
+                mock.patch.object(F, "deliver", lambda root, s, text, stuck=False: sent.append(text()) or (True, "")):
             F.deliver_pending()
         return sent
 
@@ -527,7 +528,7 @@ class Front(unittest.TestCase):
         self.kid("a", "done", 1, "idle")
         F.box_add(self.coord, "a", "bonjour")
 
-        def deliver(root, s, text):
+        def deliver(root, s, text, stuck=False):
             text()
             F.stop_by_hand(self.root, self.coord, "a")
             os.utime(mark, (time.time() + 1,) * 2)
