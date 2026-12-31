@@ -7,6 +7,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-31
+
+### Fixed
+
+- Your messages, and the notices Helie hands to the coordinator, no longer wait for a command left running in the
+  background. Claude Code lists a session as busy for as long as such a command runs, even though its turn is over: a
+  coordinator that always keeps one, to wait for a CI run for example, received nothing more. They now go out as soon as
+  its turn is over, and so do the messages to a child. The command keeps running and the session still learns that it
+  has finished, though no longer with which exit code. A background agent or monitor is still waited for: handing over a
+  message would cut it off.
+- Just before it hands over a message, Helie checks once more that the session has not gone back to work, so as not to
+  cut a turn that has just begun.
+
 ## [0.3.3] - 2026-12-26
 
 ### Fixed
@@ -245,6 +258,7 @@ First public release.
 Helie was developed privately under the name Orbite before this release. The `ORBITE_*` environment variables and
 the old plan-server name are still accepted.
 
+[0.3.4]: https://github.com/Drilmo/Helie/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Drilmo/Helie/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Drilmo/Helie/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Drilmo/Helie/releases/tag/v0.3.1
